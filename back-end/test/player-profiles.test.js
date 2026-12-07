@@ -2,12 +2,9 @@
 const { openTestDatabase, clearTestDatabase, closeTestDatabase } = require("./database");
 
 const assert = require("node:assert/strict");
-const { randomBytes } = require("node:crypto");
 const { expect } = require("chai");
 const request = require("supertest");
 const { createApp } = require("../src/app");
-const { readConfig } = require("../src/config");
-const { connectDatabase } = require("../src/database");
 const { dummyPasswordHash, issueSession } = require("../src/security");
 const { buildChatContext } = require("../src/services/buildChatContext");
 const { ensurePlayerProfile, grantProfileUnlocks } = require("../src/services/playerProfiles");
@@ -19,6 +16,12 @@ const futureFactId = "ancient-gold-coin-outcome";
 describe("MongoDB player profiles and NPC access", function () {
   let database, models, config, app;
   const calls = [];
+  let nextClient = 0;
+  function newApp() {
+    const instance = createApp({ config, models, logger, generateChatReply });
+    Object.defineProperty(instance.request, "ip", { value: `127.0.3.${++nextClient}` });
+    return instance;
+  }
   const logger = { error() {} };
 
   const generateChatReply = async (input) => {
@@ -27,7 +30,7 @@ describe("MongoDB player profiles and NPC access", function () {
   };
 
   before(async function () {
-    database = await openTestDatabase("profile", { JWT_SECRET: "p".repeat(64), COOKIE_SECRET: "s".repeat(64) });
+    database = await openTestDatabase("profile", { JWT_SECRET: "p".repeat(64) });
     if (!database) return this.skip();
     config = database.config;
     models = database.models;
@@ -35,7 +38,7 @@ describe("MongoDB player profiles and NPC access", function () {
 
   beforeEach(() => {
     calls.length = 0;
-    if (models) app = createApp({ config, models, logger, generateChatReply });
+    if (models) app = newApp();
   });
 
   afterEach(async () => {
@@ -54,15 +57,15 @@ describe("MongoDB player profiles and NPC access", function () {
   const characters = (cookie, targetApp = app) => request(targetApp).get("/api/game/characters").set("Cookie", cookie);
   const send = (cookie, characterId = "cislo", data = {}) => request(app)
     .post(`/api/game/chat/${characterId}`).set("Cookie", cookie)
-    .send({ mode: "story", message: "What do you know?", ...data });
+    .send({ message: "What do you know?", ...data });
 
   it("allows signed guests to reach Cislo without creating account profiles", async () => {
-    for (const path of ["/api/game/characters", "/api/game/chat/cislo?mode=daily"]) {
+    for (const path of ["/api/game/characters", "/api/game/chat/cislo"]) {
       await request(app).get(path).expect(200);
-      await request(app).get(path).set("Cookie", `${config.cookieName}=invalid`).expect(401);
+      await request(app).get(path).set("Cookie", `${config.cookieName}=invalid`).expect(200);
     }
     expect(await models.PlayerProfile.countDocuments()).to.equal(0);
-    expect(await models.GuestProfile.countDocuments()).to.equal(2);
+    expect(await models.ChatConversation.countDocuments()).to.equal(0);
   });
 
   it("lazily creates exactly one profile with Cislo and no story facts", async () => {
@@ -123,14 +126,14 @@ describe("MongoDB player profiles and NPC access", function () {
     await grantProfileUnlocks(models, first.user._id, { characterIds: ["ona"], factIds: [sharedFactId] });
     expect((await characters(first.cookie).expect(200)).body.characters.map((entry) => entry.name)).to.have.members(["cislo", "ona"]);
     expect((await characters(second.cookie).expect(200)).body.characters.map((entry) => entry.name)).to.deep.equal(["cislo"]);
-    await request(app).get("/api/game/chat/ona?mode=story").set("Cookie", second.cookie).expect(403);
+    await request(app).get("/api/game/chat/ona").set("Cookie", second.cookie).expect(403);
     await send(second.cookie, "ona").expect(403);
     expect(calls).to.have.length(0);
     await send(first.cookie, "ona").expect(200);
     await send(first.cookie, "cislo").expect(200);
-    const ownHistory = await request(app).get("/api/game/chat/cislo?mode=story").set("Cookie", first.cookie).expect(200);
+    const ownHistory = await request(app).get("/api/game/chat/cislo").set("Cookie", first.cookie).expect(200);
     expect(ownHistory.body.messages).to.have.length(2);
-    const history = await request(app).get("/api/game/chat/cislo?mode=story").set("Cookie", second.cookie).expect(200);
+    const history = await request(app).get("/api/game/chat/cislo").set("Cookie", second.cookie).expect(200);
     expect(history.body.messages).to.deep.equal([]);
   });
 
@@ -152,26 +155,24 @@ describe("MongoDB player profiles and NPC access", function () {
     expect((await characters(ordinary.cookie).expect(200)).body.progress).to.deep.equal({ unlockedCharacters: 1, unlockedFacts: 0 });
   });
 
-  it("uses current permanent facts in both modes and respects each NPC's timeline", async () => {
+  it("uses current permanent facts in unified chat and respects each NPC's timeline", async () => {
     const { user, cookie } = await player();
     await send(cookie).expect(200);
     expect(calls[0].trustedContext.unlockedFacts).to.deep.equal([]);
     await grantProfileUnlocks(models, user._id, { characterIds: ["ona", "ivan"], factIds: [sharedFactId, futureFactId] });
     const sharedText = getStoryFact(sharedFactId).text;
     const futureText = getStoryFact(futureFactId).text;
-    for (const mode of ["daily", "story"]) {
-      for (const characterId of ["cislo", "ona", "ivan"]) {
-        await send(cookie, characterId, { mode }).expect(200);
-        const call = calls.at(-1);
-        expect(call.trustedContext.unlockedFacts).to.include(sharedText);
-        expect(call.prompt.instructions).to.include(sharedText);
-        if (characterId === "cislo") {
-          expect(call.trustedContext.unlockedFacts).to.include(futureText);
-          expect(call.prompt.instructions).to.include(futureText);
-        } else {
-          expect(call.trustedContext.unlockedFacts).not.to.include(futureText);
-          expect(call.prompt.instructions).not.to.include(futureText);
-        }
+    for (const characterId of ["cislo", "ona", "ivan"]) {
+      await send(cookie, characterId).expect(200);
+      const call = calls.at(-1);
+      expect(call.trustedContext.unlockedFacts).to.include(sharedText);
+      expect(call.prompt.instructions).to.include(sharedText);
+      if (characterId === "cislo") {
+        expect(call.trustedContext.unlockedFacts).to.include(futureText);
+        expect(call.prompt.instructions).to.include(futureText);
+      } else {
+        expect(call.trustedContext.unlockedFacts).not.to.include(futureText);
+        expect(call.prompt.instructions).not.to.include(futureText);
       }
     }
   });
@@ -182,11 +183,11 @@ describe("MongoDB player profiles and NPC access", function () {
     await models.PlayerProfile.updateOne({ userId: user._id, "characterProgress.characterId": "cislo" }, {
       $set: { "characterProgress.$.relationshipTier": "more_open" },
     });
-    const recreated = createApp({ config, models, logger, generateChatReply });
+    const recreated = newApp();
     const response = await characters(cookie, recreated).expect(200);
     expect(response.body.progress).to.deep.equal({ unlockedCharacters: 2, unlockedFacts: 1 });
     await request(recreated).post("/api/game/chat/cislo").set("Cookie", cookie)
-      .send({ mode: "story", message: "Why investigate?" }).expect(200);
+      .send({ message: "Why investigate?" }).expect(200);
     expect(calls.at(-1).trustedContext.relationshipTier).to.equal("more_open");
     expect(calls.at(-1).prompt.instructions).to.include("She may explain that she heard the story");
     const profile = await models.PlayerProfile.findOne({ userId: user._id }).lean();

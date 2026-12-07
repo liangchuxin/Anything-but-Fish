@@ -7,7 +7,6 @@ import {
   useParams,
 } from "react-router-dom";
 import {
-  CHAT_MODES,
   getChatPage,
   sendChatMessage,
 } from "../lib/chat-api";
@@ -47,7 +46,6 @@ function CharacterConversation({ checkingSession }) {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const [mode, setMode] = useState(CHAT_MODES.DAILY);
   const [messages, setMessages] = useState([]);
   const [cursor, setCursor] = useState(null);
   const [attempt, setAttempt] = useState(0);
@@ -81,7 +79,7 @@ function CharacterConversation({ checkingSession }) {
 
     setCursor(null);
     setLoadingOlder(false);
-    getChatPage(name, mode, { signal: controller.signal })
+    getChatPage(name, { signal: controller.signal })
       .then((history) => {
         if (active) { setMessages(history.messages); setCursor(history.nextBefore ?? null); }
       })
@@ -100,7 +98,7 @@ function CharacterConversation({ checkingSession }) {
       controller.abort();
       sendControllerRef.current?.abort();
     };
-  }, [name, mode, checkingSession, attempt]);
+  }, [name, checkingSession, attempt]);
 
   useEffect(() => {
     const conversation = conversationRef.current;
@@ -130,15 +128,22 @@ function CharacterConversation({ checkingSession }) {
     const controller = new AbortController();
     sendControllerRef.current = controller;
     setLoadingOlder(true);
+    setError("");
+    setErrorStatus(null);
     try {
-      const page = await getChatPage(name, mode, { before: cursor, signal: controller.signal });
+      const page = await getChatPage(name, { before: cursor, signal: controller.signal });
       if (!controller.signal.aborted) {
         const conversation = conversationRef.current;
         if (conversation) olderScrollRef.current = { height: conversation.scrollHeight, top: conversation.scrollTop };
         setMessages((current) => [...page.messages, ...current]);
         setCursor(page.nextBefore ?? null);
       }
-    } catch (failure) { if (!controller.signal.aborted) setError(failure.message); }
+    } catch (failure) {
+      if (!controller.signal.aborted) {
+        setError(failure.message);
+        setErrorStatus(failure.status ?? null);
+      }
+    }
     finally {
       if (!controller.signal.aborted) setLoadingOlder(false);
       if (sendControllerRef.current === controller) sendControllerRef.current = null;
@@ -159,7 +164,7 @@ function CharacterConversation({ checkingSession }) {
     setErrorStatus(null);
 
     try {
-      const reply = await sendChatMessage(name, mode, content, {
+      const reply = await sendChatMessage(name, content, {
         signal: controller.signal,
       });
 
@@ -264,31 +269,6 @@ function CharacterConversation({ checkingSession }) {
           <h1 className="character-chat__name">{displayName}</h1>
 
           <div
-            className="character-chat__modes"
-            role="group"
-            aria-label="Conversation mode"
-          >
-            <button
-              className="character-chat__mode"
-              type="button"
-              aria-pressed={mode === CHAT_MODES.DAILY}
-              disabled={sending || loadingOlder}
-              onClick={() => setMode(CHAT_MODES.DAILY)}
-            >
-              Daily
-            </button>
-            <button
-              className="character-chat__mode"
-              type="button"
-              aria-pressed={mode === CHAT_MODES.STORY}
-              disabled={sending || loadingOlder}
-              onClick={() => setMode(CHAT_MODES.STORY)}
-            >
-              Story
-            </button>
-          </div>
-
-          <div
             className="character-chat__conversation"
             ref={conversationRef}
             role="log"
@@ -307,7 +287,11 @@ function CharacterConversation({ checkingSession }) {
               </p>
             )}
 
-            {cursor !== null && <button type="button" disabled={loadingOlder || sending} onClick={loadOlder}>{loadingOlder ? "Loading..." : "Load earlier messages"}</button>}
+            {cursor !== null && (
+              <button className="character-chat__history-button" type="button" disabled={loadingOlder || sending || accessDenied} onClick={loadOlder}>
+                {loadingOlder ? "Loading..." : "Load earlier messages"}
+              </button>
+            )}
             {messages.map(({ role, content }, index) => (
               <div
                 className={`character-chat__message character-chat__message--${role}`}
@@ -330,7 +314,7 @@ function CharacterConversation({ checkingSession }) {
           {!waiting && error && (
             <p className="character-chat__error" role="alert">
               {error}
-              <button type="button" onClick={() => setAttempt((value) => value + 1)}>Reload conversation</button>
+              <button className="character-chat__history-button" type="button" disabled={sending || loadingOlder} onClick={() => setAttempt((value) => value + 1)}>Reload conversation</button>
               {errorStatus === 401 && (
                 <> <Link to="/login" state={{ from: location.pathname }}>Log in</Link></>
               )}
@@ -355,13 +339,13 @@ function CharacterConversation({ checkingSession }) {
             maxLength={2000}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={handleMessageKeyDown}
-            disabled={waiting || sending || accessDenied}
+            disabled={waiting || sending || loadingOlder || accessDenied}
             placeholder="Write a message..."
           />
           <button
             className="character-chat__send"
             type="submit"
-            disabled={waiting || sending || accessDenied || !draft.trim()}
+            disabled={waiting || sending || loadingOlder || accessDenied || !draft.trim()}
           >
             Send
           </button>

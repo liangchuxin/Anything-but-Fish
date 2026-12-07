@@ -1,12 +1,5 @@
-// front-end/src/lib/chat-api.js
-
 const apiBaseUrl = (import.meta.env?.VITE_API_BASE_URL || "/api")
   .replace(/\/+$/, "");
-
-export const CHAT_MODES = Object.freeze({
-  DAILY: "daily",
-  STORY: "story",
-});
 
 function getCharacterUrl(characterId) {
   if (
@@ -17,12 +10,6 @@ function getCharacterUrl(characterId) {
   }
 
   return `${apiBaseUrl}/game/chat/${encodeURIComponent(characterId)}`;
-}
-
-function validateMode(mode) {
-  if (mode !== CHAT_MODES.DAILY && mode !== CHAT_MODES.STORY) {
-    throw new Error("Choose a valid chat mode.");
-  }
 }
 
 async function requestChat(url, { method = "GET", body, signal } = {}) {
@@ -49,7 +36,10 @@ async function requestChat(url, { method = "GET", body, signal } = {}) {
     throw new Error("Unable to reach the chat server. Please try again.");
   }
 
-  const data = await response.json().catch(() => null);
+  const data = await response.json().catch((error) => {
+    if (error.name === "AbortError") throw error;
+    return null;
+  });
 
   if (!response.ok) {
     const message =
@@ -69,46 +59,29 @@ async function requestChat(url, { method = "GET", body, signal } = {}) {
   return data;
 }
 
-/**
- * GET /api/game/chat/:characterId?mode=daily|story
- *
- * Expected response:
- * {
- *   messages: [
- *     { role: "user" | "assistant", content: "..." }
- *   ]
- * }
- */
-export async function getChatPage(characterId, mode, { signal, before } = {}) {
-  validateMode(mode);
-  const url = `${getCharacterUrl(characterId)}?mode=${encodeURIComponent(mode)}` + (before === undefined ? "" : `&before=${before}`);
+export async function getChatPage(characterId, { signal, before } = {}) {
+  if (before !== undefined && (!Number.isSafeInteger(before) || before < 0)) {
+    throw new Error("Invalid history cursor.");
+  }
+  const url = getCharacterUrl(characterId) + (before === undefined ? "" : `?before=${before}`);
   const data = await requestChat(url, { signal });
   if (!Array.isArray(data.messages) || !data.messages.every((item) => item && ["user", "assistant"].includes(item.role) && typeof item.content === "string")) {
     throw new Error("The chat server returned invalid messages.");
   }
-  return data;
+  const hasMore = data.hasMore ?? false;
+  const nextBefore = data.nextBefore ?? null;
+  if (typeof hasMore !== "boolean" || (hasMore
+    ? !data.messages.length || !Number.isSafeInteger(nextBefore) || nextBefore < 0 || (before !== undefined && nextBefore >= before)
+    : nextBefore !== null)) {
+    throw new Error("The chat server returned an invalid history cursor.");
+  }
+  return { ...data, hasMore, nextBefore };
 }
-export async function getChatHistory(characterId, mode, options = {}) {
-  return (await getChatPage(characterId, mode, options)).messages;
+export async function getChatHistory(characterId, options = {}) {
+  return (await getChatPage(characterId, options)).messages;
 }
 
-/**
- * POST /api/game/chat/:characterId
- *
- * Request body:
- * { mode: "daily" | "story", message: "..." }
- *
- * Expected response:
- * { reply: "..." }
- */
-export async function sendChatMessage(
-  characterId,
-  mode,
-  message,
-  { signal } = {}
-) {
-  validateMode(mode);
-
+export async function sendChatMessage(characterId, message, { signal } = {}) {
   const content = typeof message === "string" ? message.trim() : "";
 
   if (!content || content.length > 2000) {
@@ -117,7 +90,7 @@ export async function sendChatMessage(
 
   const data = await requestChat(getCharacterUrl(characterId), {
     method: "POST",
-    body: { mode, message: content },
+    body: { message: content },
     signal,
   });
 

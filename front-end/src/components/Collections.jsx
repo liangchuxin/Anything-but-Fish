@@ -20,8 +20,7 @@ const photoArtwork = {
 export default function Collections() {
   const { user, loading, error, retry } = useAuth();
   const location = useLocation();
-  const preview = import.meta.env.MODE === "demo" && import.meta.env.VITE_ENABLE_MOCKS !== "false";
-  if (!preview && (loading || !user)) {
+  if (loading || !user) {
     return (
       <main className="collections" aria-label="Collections">
         <CollectionsCanvas />
@@ -32,7 +31,7 @@ export default function Collections() {
       </main>
     );
   }
-  return <CollectionsContents key={preview ? "demo" : user.id} />;
+  return <CollectionsContents key={user.id} />;
 }
 
 function CollectionsCanvas({ items = [], onSelect }) {

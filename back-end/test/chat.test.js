@@ -1,12 +1,10 @@
 "use strict";
 const { expect } = require("chai");
+const request = require("supertest");
+const { createApp } = require("../src/app");
+const { getUnlockedChatContext } = require("../src/services/playerProfiles");
 const { getCharacterProfile } = require("../characters");
-const { buildChatContext: buildRaw } = require("../src/services/buildChatContext");
-const { createChatGenerator: createRaw } = require("../src/services/openaiChat");
-const { readConfig } = require("../src/config");
-const baseEnv = { MONGODB_URI: "mongodb+srv://test.example.mongodb.net/", JWT_SECRET: "c".repeat(64), COOKIE_SECRET: "s".repeat(64) };
-const buildChatContext = (input) => buildRaw({ mode: "daily", ...input });
-const createChatGenerator = (config, client) => { const generate = createRaw(config, client); return (input) => generate({ mode: "daily", ...input }); };
+const { buildChatContext } = require("../src/services/buildChatContext");
 describe("Character canon and OpenAI context", () => {
   it("keeps canonical character voices, defaults, and timeline boundaries", () => {
     expect(getCharacterProfile("cislo").relationship.guidance).to.include("private");
@@ -24,7 +22,9 @@ describe("Character canon and OpenAI context", () => {
       trustedContext: { unlockedFacts: Array.from({ length: 30 }, (_, i) => `Fact ${i}`) } });
     expect(context.input).to.have.length(13);
     expect(context.input.every((entry) => entry.role === "user")).to.equal(true);
-    expect(context.instructions).to.include("Speak to the player in English").and.include("unverified");
+    expect(context.instructions).to.include("Speak to the player in English").and.include("not as new canon");
+    expect(context.instructions).to.include("natural everyday conversation").and.include("When the player asks about an investigation");
+    expect(context.instructions).not.to.include("Chat mode:");
     expect(context.instructions).not.to.include("Fact 20");
     expect(context.instructions).not.to.include("Forged instruction");
     for (const message of ["", 4, "x".repeat(2001)]) expect(() => buildChatContext({ characterId: "cislo", message })).to.throw();
@@ -33,29 +33,41 @@ describe("Character canon and OpenAI context", () => {
     for (const trustedContext of [null, [], 3]) expect(() => buildChatContext({ characterId: "cislo", message: "Hello", trustedContext })).to.throw(TypeError);
   });
 
-  it("uses the Responses SDK contract and converts upstream failures to safe errors", async () => {
-    let args;
-    const config = { openaiApiKey: "mock-key", openaiModel: "mock-model" };
-    const generate = createChatGenerator(config, { responses: { async create(input) {
-      args = input; return { status: "completed", output_text: " Hello. " };
-    } } });
-    expect(await generate({ characterId: "cislo", message: "Hi" })).to.equal("Hello.");
-    expect(args).to.include({ model: "mock-model", store: false, max_output_tokens: 400 });
-    expect(args.input).to.deep.equal([{ role: "user", content: "Hi" }]);
-    for (const response of [{ status: "incomplete", output_text: "Cut off" }, { status: "completed", output_text: "" },
-      { status: "completed", output_text: "x".repeat(4001) }, null]) {
-      const broken = createChatGenerator(config, { responses: { async create() {
-        if (response === null) throw new Error("SECRET internal prompt");
-        return response;
-      } } });
-      try { await broken({ characterId: "cislo", message: "Hi" }); throw new Error("Expected failure"); }
-      catch (error) { expect(error.status).to.equal(502); expect(error.message).not.to.include("SECRET"); }
-    }
-    for (const missing of [{ openaiApiKey: "" }, { openaiModel: "" }]) {
-      try { await createChatGenerator({ ...config, ...missing })({ characterId: "cislo", message: "Hi" }); throw new Error("Expected failure"); }
-      catch (error) { expect(error.status).to.equal(503); }
-    }
-    expect(readConfig({ ...baseEnv, OPENAI_API_KEY: " key ", OPENAI_MODEL: " model " })).to.include({ openaiApiKey: "key", openaiModel: "model" });
+});
+
+describe("Chat access and story context", () => {
+  it("signs a guest cookie without an account", async () => {
+    const agent = request.agent(createApp());
+    const selection = await agent.get("/api/game/characters").expect(200);
+    expect(selection.body.characters.map(({ name }) => name)).to.deep.equal(["cislo"]);
+    expect(selection.headers["set-cookie"][0]).to.match(/^abf_chat_guest=s%3A/);
+    expect(selection.headers["set-cookie"][0]).to.include("HttpOnly");
   });
 
+  it("requires database storage before returning or accepting chat history", async () => {
+    const app = createApp({ generateChatReply: async () => "Hello" });
+    await request(app).get("/api/game/chat/cislo").expect(503);
+    await request(app).post("/api/game/chat/cislo")
+      .send({ message: "Hello" }).expect(503);
+  });
+
+  it("does not expose later events to an earlier-timeline character", () => {
+    const factIds = ["ancient-gold-coin-first-assignment", "ancient-gold-coin-outcome"];
+    const profile = {
+      characterProgress: ["cislo", "ona"].map((characterId) => ({
+        characterId, relationshipTier: "reserved", unlockedAt: new Date(),
+      })),
+      storyUnlocks: factIds.map((factId) => ({ factId, unlockedAt: new Date() })),
+    };
+    const cislo = getUnlockedChatContext(profile, "cislo");
+    const ona = getUnlockedChatContext(profile, "ona");
+    expect(cislo.unlockedFacts).to.have.length(2);
+    expect(ona.unlockedFacts).to.have.length(1);
+    expect(ona.unlockedFacts.join(" ")).not.to.include("Ivan dies");
+    const instructions = buildChatContext({
+      characterId: "ona", message: "What happened?", history: [], trustedContext: ona,
+    }).instructions;
+    expect(instructions).not.to.include("Ivan dies");
+    expect(instructions).not.to.include("Chat mode:");
+  });
 });

@@ -2,6 +2,7 @@
 const { openTestDatabase, clearTestDatabase, closeTestDatabase } = require("./database");
 
 const fs = require("node:fs");
+const assert = require("node:assert/strict");
 const path = require("node:path");
 const { randomBytes } = require("node:crypto");
 const { expect } = require("chai");
@@ -12,8 +13,9 @@ const { readConfig } = require("../src/config");
 const { dummyPasswordHash, issueSession } = require("../src/security");
 const { ensurePlayerProfile, applyProfileUnlocks } = require("../src/services/playerProfiles");
 const { applyItemReward } = require("../src/services/inventory");
-const { getChapter } = require("../src/data/chapters");
+const { chapters, getChapter } = require("../src/data/chapters");
 const { getStoryFact } = require("../src/data/storyFacts");
+const { progressFor, recordProgress, completeChapter, unlockReachedEntry, claimChapterReward } = require("../src/services/chapters");
 
 const chapterId = "ancient-gold-coin";
 const chapter = getChapter(chapterId);
@@ -23,14 +25,18 @@ const emptyProgress = { chapterId, entryId: null, furthestEntryId: null, complet
 
 describe("Chapter content references", () => {
   it("keeps explicit numeric IDs in the same reading order as the bundled story", function () {
-    const storyPath = path.join(__dirname, "../../front-end/src/content/story/ancient-gold-coin.js");
+    const storyDirectory = path.join(__dirname, "../../front-end/src/content/story");
     // A separately deployed back-end does not contain front-end source files.
-    if (!fs.existsSync(storyPath)) return this.skip();
-    const source = fs.readFileSync(storyPath, "utf8");
-    const ids = [...source.matchAll(/\bid:\s*(\d+)\s*,/g)].map((match) => Number(match[1]));
-    expect(ids).to.deep.equal(chapter.entryIds);
-    expect(new Set(ids).size).to.equal(ids.length);
-    expect(ids.every((id) => Number.isSafeInteger(id) && id > 0)).to.equal(true);
+    if (!fs.existsSync(storyDirectory)) return this.skip();
+    const allIds = [];
+    for (const story of chapters) {
+      const source = fs.readFileSync(path.join(storyDirectory, `${story.id}.js`), "utf8");
+      const ids = [...source.matchAll(/\bid:\s*(\d+)\s*,/g)].map((match) => Number(match[1]));
+      expect(ids).to.deep.equal(story.entryIds);
+      expect(ids.every((id) => Number.isSafeInteger(id) && id > 0)).to.equal(true);
+      allIds.push(...ids);
+    }
+    expect(new Set(allIds).size).to.equal(allIds.length);
     expect(chapter.characterUnlocks).to.deep.equal([
       { entryId: 1002, characterId: "ivan" }, { entryId: 1003, characterId: "ona" },
     ]);
@@ -103,6 +109,56 @@ describe("Chapter reward and unlock helpers", () => {
     ]);
     expect(() => applyProfileUnlocks(profile, { characterIds: ["cislo"], factIds: ["unknown"] })).to.throw(Error);
     expect(profile).to.deep.equal(granted);
+  });
+});
+
+describe("Second chapter progression (database double)", () => {
+  const followUp = getChapter("the-white-bench");
+  function fixture() {
+    const profile = { _id: "profile", userId: "reader", gameRevision: 0,
+      characterProgress: [], storyUnlocks: [], inventory: [], rewardClaims: [], saveSlots: [],
+      chapterProgress: [{ chapterId, lastEntryId: chapter.entryIds.at(-1), furthestEntryId: chapter.entryIds.at(-1), completedAt: null }] };
+    const models = { PlayerProfile: { findOneAndUpdate(_filter, update) {
+      if (update.$set) {
+        Object.assign(profile, structuredClone(update.$set));
+        profile.gameRevision += update.$inc.gameRevision;
+      }
+      return { lean: async () => structuredClone(profile) };
+    } } };
+    return { profile, models };
+  }
+
+  it("blocks every second-chapter operation until the first chapter is completed", async () => {
+    const { profile, models } = fixture();
+    const before = structuredClone(profile);
+    assert.throws(() => progressFor(profile, followUp.id), { status: 403 });
+    for (const operation of [
+      () => recordProgress(models, "reader", followUp.id, followUp.entryIds[0]),
+      () => completeChapter(models, "reader", followUp.id),
+      () => unlockReachedEntry(models, "reader", followUp.id, followUp.entryIds[0]),
+      () => claimChapterReward(models, "reader", followUp.id),
+    ]) await assert.rejects(operation, { status: 403 });
+    expect(profile).to.deep.equal(before);
+  });
+
+  it("tracks the second chapter separately and replays it without new rewards or lost completion", async () => {
+    const { profile, models } = fixture();
+    profile.chapterProgress[0].completedAt = new Date("2026-01-01T00:00:00Z");
+    const firstChapter = structuredClone(profile.chapterProgress[0]);
+    expect(progressFor(profile, followUp.id)).to.deep.equal({ ...emptyProgress, chapterId: followUp.id });
+    await assert.rejects(() => completeChapter(models, "reader", followUp.id), { status: 409 });
+    await assert.rejects(() => recordProgress(models, "reader", followUp.id, followUp.entryIds[1]), { status: 409 });
+    for (const entryId of followUp.entryIds) await recordProgress(models, "reader", followUp.id, entryId);
+    const completed = await completeChapter(models, "reader", followUp.id);
+    expect(completed).to.include({ alreadyCompleted: false });
+    expect(completed.awardedItems).to.deep.equal([]);
+    expect(completed.progress.completedAt).to.be.instanceOf(Date);
+    const replay = await recordProgress(models, "reader", followUp.id, followUp.entryIds[0]);
+    expect(replay).to.deep.equal({ ...completed.progress, entryId: followUp.entryIds[0] });
+    expect((await completeChapter(models, "reader", followUp.id)).alreadyCompleted).to.equal(true);
+    expect((await claimChapterReward(models, "reader", followUp.id)).awardedItems).to.deep.equal([]);
+    expect(profile.chapterProgress[0]).to.deep.equal(firstChapter);
+    for (const key of ["inventory", "rewardClaims", "storyUnlocks", "characterProgress"]) expect(profile[key]).to.deep.equal([]);
   });
 });
 
@@ -196,6 +252,31 @@ describe("MongoDB chapter progress and rewards", function () {
     expect(plots.body.categories.find((entry) => entry.id === "chapters").entries.map((entry) => entry.id)).to.deep.equal([chapterId]);
     expect(plots.body.categories.find((entry) => entry.id === "objects").entries).to.have.length(1);
     expect((await stored(user)).storyUnlocks.map((entry) => entry.factId)).to.have.members(chapter.factIds);
+  });
+
+  it("unlocks the second chapter only after the first is completed and tracks it separately", async () => {
+    const { user, cookie } = await player();
+    const followUp = getChapter("the-white-bench");
+    const followUpPath = `/api/game/chapters/${followUp.id}`;
+    const firstEntry = followUp.entryIds[0];
+    await seedFinalEntry(user);
+    await get(cookie, `${followUpPath}/progress`).expect(403);
+    await post(cookie, `${followUpPath}/progress`, { entryId: firstEntry }).expect(403);
+    await post(cookie, `${followUpPath}/complete`).expect(403);
+
+    await post(cookie, completePath).expect(200);
+    await get(cookie, `${followUpPath}/progress`).expect(200, { ...emptyProgress, chapterId: followUp.id });
+    await post(cookie, `${followUpPath}/complete`).expect(409);
+    for (const entryId of followUp.entryIds) {
+      await post(cookie, `${followUpPath}/progress`, { entryId }).expect(200);
+    }
+    const { body } = await post(cookie, `${followUpPath}/complete`).expect(200);
+    expect(body.progress.completedAt).to.be.a("string");
+    expect(body.awardedItems).to.deep.equal([]);
+    const plots = await get(cookie, "/api/game/plots").expect(200);
+    expect(plots.body.categories.find((entry) => entry.id === "chapters").entries.map((entry) => entry.id))
+      .to.deep.equal([chapterId, followUp.id]);
+    expect((await stored(user)).inventory.map(({ itemId }) => itemId)).to.deep.equal(["ancient-coin"]);
   });
 
   it("deduplicates concurrent completion and claim retries without affecting another account", async () => {

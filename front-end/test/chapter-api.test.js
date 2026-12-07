@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
-import { completeChapter, getChapterProgress, getEntryPage, saveChapterProgress } from "../src/lib/chapter-api.js";
+import { completeChapter, getChapterMenu, getChapterProgress, getEntryPage, saveChapterProgress } from "../src/lib/chapter-api.js";
 
 const chapterId = "ancient-gold-coin";
 const progress = { chapterId, entryId: 1002, furthestEntryId: 1003, completedAt: null };
@@ -39,6 +39,35 @@ test("empty progress is valid and page numbers are resolved from current order",
   assert.equal(getEntryPage(entries, 9999), null);
 });
 
+test("reading a story entry can return newly awarded items without completing the chapter", async () => {
+  const awardedItems = [{ itemId: "ancient-coin", count: 2 }];
+  const fetch = mock.method(globalThis, "fetch", async (_url, options) => {
+    assert.equal(options.method, "POST");
+    assert.deepEqual(JSON.parse(options.body), { entryId: 1002 });
+    return Response.json({ ...progress, awardedItems });
+  });
+  assert.deepEqual(await saveChapterProgress(chapterId, 1002), { ...progress, awardedItems });
+  for (const rewards of [null, {}, [{ itemId: "", count: 1 }], [null], [{ itemId: "ancient-coin", count: 0 }]]) {
+    fetch.mock.mockImplementation(async () => Response.json({ ...progress, awardedItems: rewards }));
+    await assert.rejects(saveChapterProgress(chapterId, 1002), /invalid chapter progress/);
+  }
+  fetch.mock.mockImplementation(async () => Response.json({ ...progress, awardedItems: [] }));
+  assert.deepEqual((await saveChapterProgress(chapterId, 1002)).awardedItems, []);
+});
+
+test("progress and completion accept newly unlocked characters and reject malformed notifications", async () => {
+  const unlockedCharacters = [{ name: "ivan", displayName: "Ivan Likhov" }];
+  const fetch = mock.method(globalThis, "fetch", async (url) => Response.json(url.endsWith("/complete")
+    ? { progress, awardedItems: [], alreadyCompleted: false, unlockedCharacters }
+    : { ...progress, unlockedCharacters }));
+  assert.deepEqual((await saveChapterProgress(chapterId, 1002)).unlockedCharacters, unlockedCharacters);
+  assert.deepEqual((await completeChapter(chapterId)).unlockedCharacters, unlockedCharacters);
+  for (const characters of [null, {}, [null], [{ name: "ivan" }], [{ name: "", displayName: "Ivan" }]]) {
+    fetch.mock.mockImplementation(async () => Response.json({ ...progress, unlockedCharacters: characters }));
+    await assert.rejects(saveChapterProgress(chapterId, 1002), /invalid chapter progress/);
+  }
+});
+
 test("malformed chapter responses and invalid entry IDs are rejected", async () => {
   mock.method(globalThis, "fetch", async () => new Response("<html>Fallback</html>"));
   await assert.rejects(getChapterProgress(chapterId), /invalid chapter progress/);
@@ -65,4 +94,42 @@ test("progress failures preserve conflict and authentication status for retry UI
   const abort = new DOMException("Aborted", "AbortError");
   globalThis.fetch.mock.mockImplementation(async () => { throw abort; });
   await assert.rejects(getChapterProgress(chapterId), (error) => error === abort);
+});
+
+test("chapter menu is an authenticated read and maps the resume ID through current story order", async () => {
+  const signal = new AbortController().signal;
+  const menu = {
+    chapters: [{ id: chapterId, title: "An Ancient Gold Coin", entryId: 1001, furthestEntryId: 1003, completedAt: null }],
+    continue: { chapterId, entryId: 1003 },
+  };
+  mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "/api/game/chapters");
+    assert.equal(options.method, "GET");
+    assert.equal(options.credentials, "include");
+    assert.equal(options.cache, "no-store");
+    assert.equal(options.signal, signal);
+    assert.equal(options.body, undefined);
+    return Response.json(menu);
+  });
+  const result = await getChapterMenu({ signal });
+  assert.deepEqual(result, menu);
+  assert.equal(getEntryPage([{ id: 1001 }, { id: 1048 }, { id: 1003 }], result.continue.entryId), 3);
+});
+
+test("chapter menu rejects missing or inconsistent resume targets instead of choosing a fallback", async () => {
+  const chapter = { id: chapterId, title: "Coin", entryId: null, furthestEntryId: null, completedAt: null };
+  mock.method(globalThis, "fetch", async () => new Response("<html>Fallback</html>"));
+  await assert.rejects(getChapterMenu(), /invalid chapter menu/);
+  for (const data of [
+    { chapters: [], continue: { chapterId, entryId: 1001 } },
+    { chapters: [chapter], continue: { chapterId: "locked", entryId: 2001 } },
+    { chapters: [chapter], continue: { chapterId, entryId: "1001" } },
+    { chapters: [chapter, chapter], continue: { chapterId, entryId: 1001 } },
+    { chapters: [{ ...chapter, completedAt: "invalid" }], continue: { chapterId, entryId: 1001 } },
+  ]) {
+    globalThis.fetch.mock.mockImplementation(async () => Response.json(data));
+    await assert.rejects(getChapterMenu(), /invalid chapter menu/);
+  }
+  globalThis.fetch.mock.mockImplementation(async () => Response.json({}, { status: 401 }));
+  await assert.rejects(getChapterMenu(), (error) => error.status === 401 && /log in/.test(error.message));
 });

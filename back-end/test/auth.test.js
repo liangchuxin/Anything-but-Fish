@@ -2,8 +2,6 @@
 const { openTestDatabase, clearTestDatabase, closeTestDatabase } = require("./database");
 
 const { randomBytes } = require("node:crypto");
-const path = require("node:path");
-const dotenv = require("dotenv");
 const { expect } = require("chai");
 const request = require("supertest");
 const jwt = require("jsonwebtoken");
@@ -17,7 +15,7 @@ const { hashPassword, verifyPassword, hashToken, issueSession, readSession } = r
 const email = "player@example.com";
 const password = "River-light-2026";
 const newPassword = "Archive-light-2026";
-const baseEnv = { MONGODB_URI: "mongodb://test.example.invalid", JWT_SECRET: "a".repeat(64), COOKIE_SECRET: "s".repeat(64) };
+const baseEnv = { MONGODB_URI: "mongodb://test.example.invalid", JWT_SECRET: "a".repeat(64) };
 
 describe("Authentication configuration and cryptography", () => {
   it("validates defaults and production cookie settings", () => {
@@ -29,8 +27,7 @@ describe("Authentication configuration and cryptography", () => {
 
   for (const settings of [
     { MONGODB_URI: "" }, { MONGODB_URI: "mongodb+srv://username:<db_password>@example.com/" },
-    { COOKIE_SECRET: "" }, { COOKIE_SECRET: "short" }, { COOKIE_SECRET: "replace_with_a_random_secret_of_at_least_32_characters" },
-    { AUTH_SESSION_COOKIE: "abf_chat_guest" }, { JWT_SECRET: "short" }, { JWT_SECRET: "replace_with_a_random_secret_of_at_least_32_characters" },
+    { JWT_SECRET: "short" }, { JWT_SECRET: "replace_with_a_random_secret_of_at_least_32_characters" },
     { PORT: "0" }, { PORT: "not-a-port" }, { AUTH_SESSION_TTL_SECONDS: "30" },
     { FRONTEND_ORIGIN: "bad" }, { FRONTEND_ORIGIN: "ftp://example.com" },
     { FRONTEND_ORIGIN: "http://user:password@example.com" }, { FRONTEND_ORIGIN: "https://example.com/api" },

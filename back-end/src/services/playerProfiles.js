@@ -33,7 +33,7 @@ async function ensurePlayerProfile(models, userId) {
   }
 }
 
-const fields = ["characterProgress", "storyUnlocks", "inventory", "chapterProgress", "rewardClaims"];
+const fields = ["characterProgress", "storyUnlocks", "inventory", "chapterProgress", "rewardClaims", "saveSlots"];
 
 // All game-state writers use the same revision check. A completion and its
 // rewards are committed together; a concurrent request retries against fresh data.
@@ -79,12 +79,11 @@ function getUnlockedFactIds(profile) {
 function getUnlockedChatContext(profile, characterId) {
   const progress = profile?.characterProgress?.find((entry) => entry.characterId === characterId);
   if (!progress) return null;
-  if (!profile.userId && characterId !== "cislo") return null;
-  const relationshipTier = profile.userId && progress.relationshipTier === "more_open" ? "more_open" : "reserved";
+  const relationshipTier = progress.relationshipTier === "more_open" ? "more_open" : "reserved";
   const character = getCharacterProfile(characterId, relationshipTier);
   if (!character) return null;
 
-  const unlockedFacts = (profile.userId ? getUnlockedFactIds(profile) : [])
+  const unlockedFacts = getUnlockedFactIds(profile)
     .map(getStoryFact)
     .filter((fact) => fact.characterIds.includes(characterId) && fact.timelines.includes(character.timeline))
     .map((fact) => fact.text);

@@ -1,62 +1,186 @@
 "use strict";
+
 const express = require("express");
-const { getCharacterProfile, getChatModeRule } = require("../../characters");
+const { rateLimit } = require("express-rate-limit");
+const { getCharacterProfile } = require("../../characters");
+const { generateChatReply } = require("../services/openaiChat");
 const { getUnlockedChatContext } = require("../services/playerProfiles");
-const { loadConversation, sendConversationMessage } = require("../services/conversations");
-const { hashToken } = require("../security");
-const { HttpError } = require("./auth");
+
 const router = express.Router();
-router.use((req, _res, next) => {
-  if (req.method === "POST" && !req.is("application/json")) throw new HttpError(415, "Send requests as application/json.");
-  next();
-});
-router.use(express.json({ limit: "16kb" }));
-router.use("/:characterId", (req, res, next) => {
-  if (!getCharacterProfile(req.params.characterId)) throw new HttpError(404, "Character not found.");
-  const context = getUnlockedChatContext(res.locals.playerProfile, req.params.characterId);
-  if (!context) throw new HttpError(403, "This character has not been unlocked for your account yet.");
-  const mode = (req.method === "GET" ? req.query.mode : req.body?.mode) ?? "daily";
-  if (!getChatModeRule(mode)) throw new HttpError(400, "Choose a valid chat mode.");
-  res.locals.chatContext = context;
-  res.locals.chatMode = mode;
-  next();
+const pending = new Set();
+
+const MAX_STORED_MESSAGES = 1000;
+const HISTORY_PAGE_SIZE = 100;
+const MODEL_HISTORY_SIZE = 12;
+const GUEST_HISTORY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_MESSAGE_LENGTH = 2000;
+
+const chatLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 20,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { detail: "Too many chat messages. Please try again shortly." },
 });
 
-async function consumeBudget(Model, key, limit) {
-  const window = Math.floor(Date.now() / 60000);
-  const _id = `${key}:${window}`;
-  let bucket;
-  try {
-    bucket = await Model.findOneAndUpdate({ _id }, { $inc: { count: 1 },
-      $setOnInsert: { expiresAt: new Date((window + 2) * 60000) } }, { upsert: true, returnDocument: "after" }).lean();
-  } catch (error) {
-    if (error.code !== 11000) throw error;
-    bucket = await Model.findOneAndUpdate({ _id }, { $inc: { count: 1 } }, { returnDocument: "after" }).lean();
+router.use(express.json({ limit: "8kb" }));
+
+function identifyPlayer(req, res, next) {
+  const playerId = res.locals.chatPlayerId;
+
+  if (!playerId || !res.locals.playerProfile) {
+    return res.status(401).json({ detail: "A player session is required to chat." });
   }
-  if (bucket.count > limit) throw new HttpError(429, "Too many chat requests. Please try again shortly.");
+
+  res.locals.chatPlayerId = playerId;
+  next();
 }
 
-router.get("/:characterId", async (req, res) => {
-  if (Object.keys(req.query).some((key) => !["mode", "before"].includes(key))) throw new HttpError(400, "Unknown conversation query.");
-  let before;
-  if (req.query.before !== undefined) {
-    before = Number(req.query.before);
-    if (typeof req.query.before !== "string" || !/^\d+$/.test(req.query.before) || !Number.isSafeInteger(before)) throw new HttpError(400, "Invalid history cursor.");
+function validateSelection(req, res, next) {
+  if (!getCharacterProfile(req.params.characterId)) {
+    return res.status(404).json({ detail: "Character not found." });
   }
-  res.json(await loadConversation(req.app.locals.models, res.locals.player, req.params.characterId, before));
+
+  const context = getUnlockedChatContext(
+    res.locals.playerProfile,
+    req.params.characterId
+  );
+
+  if (!context) {
+    return res.status(403).json({ detail: "This character has not been unlocked yet." });
+  }
+
+  res.locals.chatContext = context;
+  next();
+}
+
+function requireChatStorage(req, res, next) {
+  const ChatConversation = req.app.locals.models?.ChatConversation;
+  if (!ChatConversation || ChatConversation.db.readyState !== 1) {
+    return res.status(503).json({ detail: "Chat history is unavailable. Check the server's database configuration." });
+  }
+
+  res.locals.ChatConversation = ChatConversation;
+  next();
+}
+
+function conversationKey(req, res) {
+  return {
+    ownerKey: res.locals.chatPlayerId,
+    characterId: req.params.characterId,
+  };
+}
+
+function visibleHistory(saved) {
+  return saved && (!saved.expiresAt || new Date(saved.expiresAt) > new Date())
+    ? saved.messages.map(({ role, content }) => ({ role, content }))
+    : [];
+}
+
+function conflict() {
+  const error = new Error("The conversation changed. Please try again.");
+  error.status = 409;
+  return error;
+}
+
+router.get("/:characterId", identifyPlayer, validateSelection, requireChatStorage, async (req, res) => {
+  const before = req.query.before === undefined ? undefined : Number(req.query.before);
+  if (Object.keys(req.query).some((key) => key !== "before")
+    || (before !== undefined && (typeof req.query.before !== "string"
+      || !/^\d+$/.test(req.query.before) || !Number.isSafeInteger(before)))) {
+    return res.status(400).json({ detail: "Invalid history cursor." });
+  }
+  const saved = await res.locals.ChatConversation.findOne(conversationKey(req, res)).lean();
+  const history = visibleHistory(saved);
+  // Each saved turn adds two messages and increments revision once, even after trimming.
+  const firstSequence = (saved?.revision ?? 0) * 2 - history.length;
+  const available = history.map((entry, index) => ({ ...entry, sequence: firstSequence + index }))
+    .filter((entry) => before === undefined || entry.sequence < before);
+  const messages = available.slice(-HISTORY_PAGE_SIZE);
+  const hasMore = available.length > messages.length;
+  res.json({ messages, hasMore, nextBefore: hasMore ? messages[0].sequence : null });
 });
-router.post("/:characterId", async (req, res) => {
-  const body = req.body;
-  if (!body || typeof body !== "object" || Array.isArray(body) || !Object.hasOwn(body, "message")
-    || Object.keys(body).some((key) => !["message", "mode"].includes(key))) throw new HttpError(400, "Send only message and optional mode.");
-  const message = typeof body.message === "string" ? body.message.trim() : "";
-  if (!message || body.message.length > 2000) throw new HttpError(400, "Enter a message between 1 and 2000 characters.");
-  const models = req.app.locals.models;
-  const config = req.app.locals.config;
-  await consumeBudget(models.ChatRateBucket, `ip:${hashToken(req.ip)}`, config.chatRateLimit * 3);
-  await consumeBudget(models.ChatRateBucket, res.locals.player.ownerKey, config.chatRateLimit);
-  const reply = await sendConversationMessage(models, res.locals.player, req.params.characterId, message, res.locals.chatContext,
-    (input) => req.app.locals.generateChatReply({ ...input, mode: res.locals.chatMode }));
-  res.json({ reply });
-});
+
+router.post(
+  "/:characterId",
+  identifyPlayer,
+  validateSelection,
+  requireChatStorage,
+  chatLimiter,
+  async (req, res) => {
+    const validBody = req.body && typeof req.body === "object" && !Array.isArray(req.body)
+      && Object.keys(req.body).length === 1 && Object.hasOwn(req.body, "message");
+    const message = validBody && typeof req.body.message === "string"
+      ? req.body.message.trim()
+      : "";
+
+    if (!message || message.length > MAX_MESSAGE_LENGTH) {
+      return res.status(400).json({ detail: "Enter a message between 1 and 2000 characters." });
+    }
+
+    const key = conversationKey(req, res);
+    const pendingKey = JSON.stringify([key.ownerKey, key.characterId]);
+    if (pending.has(pendingKey)) {
+      return res.status(409).json({ detail: "Wait for the previous reply." });
+    }
+
+    pending.add(pendingKey);
+    try {
+      const ChatConversation = res.locals.ChatConversation;
+      const saved = await ChatConversation.findOne(key).lean();
+      const history = visibleHistory(saved);
+      const generateReply = req.app.locals.generateChatReply ?? generateChatReply;
+      const reply = await generateReply({
+        characterId: key.characterId,
+        message,
+        history: history.slice(-MODEL_HISTORY_SIZE),
+        trustedContext: res.locals.chatContext,
+      });
+
+      if (typeof reply !== "string" || !reply.trim()) {
+        const error = new Error("The chat server returned an invalid reply.");
+        error.status = 502;
+        throw error;
+      }
+
+      const answer = reply.trim();
+      const changes = {
+        messages: [
+          ...history,
+          { role: "user", content: message },
+          { role: "assistant", content: answer },
+        ].slice(-MAX_STORED_MESSAGES),
+        ...(key.ownerKey.startsWith("guest:")
+          ? { expiresAt: new Date(Date.now() + GUEST_HISTORY_TTL_MS) }
+          : {}),
+      };
+
+      if (saved) {
+        const updated = await ChatConversation.findOneAndUpdate(
+          { _id: saved._id, revision: saved.revision },
+          { $set: changes, $inc: { revision: 1 } },
+          { returnDocument: "after", runValidators: true },
+        );
+        if (!updated) throw conflict();
+      } else {
+        await ChatConversation.create({ ...key, ...changes, revision: 1 });
+      }
+
+      res.json({ reply: answer });
+    } catch (error) {
+      const status = error.code === 11000 ? 409
+        : [400, 404, 409, 502, 503].includes(error.status) ? error.status : 500;
+      res.status(status).json({
+        detail: status === 409
+          ? "The conversation changed. Please try again."
+          : status === 500
+            ? "Chat is temporarily unavailable. Please try again."
+            : error.message,
+      });
+    } finally {
+      pending.delete(pendingKey);
+    }
+  }
+);
+
 module.exports = router;

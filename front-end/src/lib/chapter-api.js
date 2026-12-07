@@ -1,5 +1,10 @@
 const baseUrl = (import.meta.env?.VITE_API_BASE_URL || "/api").replace(/\/+$/, "");
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
+const validRewards = (items) => Array.isArray(items)
+  && items.every((item) => typeof item?.itemId === "string" && item.itemId.trim() && validId(item.count));
+const validCharacters = (characters) => Array.isArray(characters)
+  && characters.every((character) => typeof character?.name === "string" && character.name.trim()
+    && typeof character.displayName === "string" && character.displayName.trim());
 const validProgress = (value, chapterId) => value?.chapterId === chapterId
   && (value.entryId === null || validId(value.entryId))
   && (value.furthestEntryId === null || validId(value.furthestEntryId))
@@ -12,8 +17,7 @@ function chapterPath(chapterId) {
   return `${baseUrl}/game/chapters/${encodeURIComponent(chapterId)}`;
 }
 
-async function requestChapter(chapterId, action, { body, signal } = {}) {
-  const url = `${chapterPath(chapterId)}/${action}`;
+async function request(url, { body, signal } = {}) {
   let response;
   try {
     response = await fetch(url, {
@@ -33,16 +37,36 @@ async function requestChapter(chapterId, action, { body, signal } = {}) {
     data = null;
   }
   if (!response.ok) {
-    const message = response.status === 401 ? "Please log in to save your chapter progress."
+    const message = response.status === 401 ? "Please log in to access your chapter progress."
       : typeof data?.detail === "string" && data.detail.trim() ? data.detail
         : "Chapter progress is unavailable. Please try again.";
     throw Object.assign(new Error(message), { status: response.status });
   }
+  return data;
+}
+
+async function requestChapter(chapterId, action, options) {
+  const data = await request(`${chapterPath(chapterId)}/${action}`, options);
   const progress = action === "complete" ? data?.progress : data;
   if (!validProgress(progress, chapterId)
-    || (action === "complete" && (typeof data.alreadyCompleted !== "boolean" || !Array.isArray(data.awardedItems)
-      || !data.awardedItems.every((item) => typeof item?.itemId === "string" && validId(item.count))))) {
+    || (data.awardedItems !== undefined && !validRewards(data.awardedItems))
+    || (data.unlockedCharacters !== undefined && !validCharacters(data.unlockedCharacters))
+    || (action === "complete" && (typeof data.alreadyCompleted !== "boolean" || !validRewards(data.awardedItems)))) {
     throw new Error("The server returned invalid chapter progress. Please try again.");
+  }
+  return data;
+}
+
+export async function getChapterMenu(options) {
+  const data = await request(`${baseUrl}/game/chapters`, options);
+  if (!Array.isArray(data?.chapters) || data.chapters.length === 0
+    || !data.chapters.every((chapter) => typeof chapter?.id === "string" && /^[a-zA-Z0-9_-]+$/.test(chapter.id)
+      && typeof chapter.title === "string" && chapter.title.trim()
+      && validProgress({ ...chapter, chapterId: chapter.id }, chapter.id))
+    || new Set(data.chapters.map((chapter) => chapter.id)).size !== data.chapters.length
+    || !data.chapters.some((chapter) => chapter.id === data.continue?.chapterId)
+    || !validId(data.continue?.entryId)) {
+    throw new Error("The server returned an invalid chapter menu. Please try again.");
   }
   return data;
 }

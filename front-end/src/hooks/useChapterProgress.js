@@ -11,13 +11,21 @@ async function writeWithTimeout(action) {
   } finally { clearTimeout(timer); }
 }
 
-export default function useChapterProgress(chapterId, enabled) {
+export default function useChapterProgress(chapterId, enabled, { readOnly = false } = {}) {
   const [progress, setProgress] = useState(null);
   const [loading, setLoading] = useState(enabled);
   const [saving, setSaving] = useState(false);
   const [completing, setCompleting] = useState(false);
   const [error, setError] = useState(null);
   const [completion, setCompletion] = useState(null);
+  const [rewardNotifications, setRewardNotifications] = useState([]);
+  const nextRewardId = useRef(0);
+  const showRewards = useCallback(({ awardedItems = [], unlockedCharacters = [] }) => {
+    const notifications = unlockedCharacters.map((character) => ({ id: nextRewardId.current++, character }));
+    if (awardedItems.length) notifications.push({ id: nextRewardId.current++, items: awardedItems });
+    if (notifications.length) setRewardNotifications((current) => [...current, ...notifications]);
+  }, []);
+  const dismissReward = useCallback(() => setRewardNotifications((current) => current.slice(1)), []);
   const [readAttempt, setReadAttempt] = useState(0);
   const alive = useRef(false);
   const ready = useRef(false);
@@ -61,7 +69,7 @@ export default function useChapterProgress(chapterId, enabled) {
   }, [chapterId, enabled, readAttempt]);
 
   const flush = useCallback(async () => {
-    if (writing.current || failure.current || !ready.current) return;
+    if (readOnly || writing.current || failure.current || !ready.current) return;
     writing.current = true;
     setSaving(true);
     try {
@@ -74,6 +82,7 @@ export default function useChapterProgress(chapterId, enabled) {
           queue.current.shift();
           latest.current = result;
           setProgress(result);
+          showRewards(result);
         } catch (cause) {
           if (!alive.current) return;
           failure.current = { message: cause.message, status: cause.status, action: "write" };
@@ -85,18 +94,18 @@ export default function useChapterProgress(chapterId, enabled) {
       writing.current = false;
       if (alive.current) setSaving(false);
     }
-  }, [chapterId]);
+  }, [chapterId, readOnly, showRewards]);
 
   const recordEntry = useCallback((entryId) => {
-    if (!enabled || !ready.current || finishing.current) return;
+    if (!enabled || readOnly || !ready.current || finishing.current) return;
     const previous = queue.current.length ? queue.current.at(-1) : latest.current?.entryId;
     if (previous === entryId) return;
     queue.current.push(entryId);
     void flush();
-  }, [enabled, flush]);
+  }, [enabled, readOnly, flush]);
 
   const finish = useCallback(async () => {
-    if (!enabled || !ready.current || writing.current || queue.current.length || finishing.current) return;
+    if (!enabled || readOnly || !ready.current || writing.current || queue.current.length || finishing.current) return;
     finishing.current = true;
     setCompleting(true);
     setError(null);
@@ -107,6 +116,7 @@ export default function useChapterProgress(chapterId, enabled) {
       latest.current = result.progress;
       setProgress(result.progress);
       setCompletion(result);
+      showRewards(result);
     } catch (cause) {
       if (!alive.current) return;
       failure.current = { message: cause.message, status: cause.status, action: "complete" };
@@ -115,7 +125,7 @@ export default function useChapterProgress(chapterId, enabled) {
       finishing.current = false;
       if (alive.current) setCompleting(false);
     }
-  }, [chapterId, enabled]);
+  }, [chapterId, enabled, readOnly, showRewards]);
 
   const retry = useCallback(() => {
     const action = failure.current?.action;
@@ -134,5 +144,5 @@ export default function useChapterProgress(chapterId, enabled) {
     return latest.current;
   }, []);
 
-  return { progress, loading, saving, completing, error, completion, recordEntry, finish, retry, resume };
+  return { progress, loading, saving, completing, error, completion, rewardNotifications, dismissReward, recordEntry, finish, retry, resume };
 }

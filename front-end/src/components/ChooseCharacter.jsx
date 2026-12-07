@@ -15,7 +15,7 @@ export default function ChooseCharacter() {
 function CharacterSelection({ checkingSession, user }) {
   const navigate = useNavigate();
   const { data, loading, error, retry } = useGameData("characters");
-  const waiting = loading || (checkingSession && import.meta.env.MODE !== "demo");
+  const waiting = loading || checkingSession;
   const characters = waiting || error ? [] : data?.characters ?? [];
 
   return (
@@ -46,7 +46,7 @@ function CharacterSelection({ checkingSession, user }) {
           {(waiting || error || characters.length === 0) && (
             <div className="choose-character__status">
               <GameDataStatus loading={waiting} error={error} onRetry={retry} emptyMessage="No characters available yet." />
-              {!waiting && error && !user && import.meta.env.MODE !== "demo" && (
+              {!waiting && error && !user && (
                 <Link to="/login" state={{ from: "/chat" }}>Log in</Link>
               )}
             </div>

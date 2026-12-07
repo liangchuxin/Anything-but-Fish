@@ -10,9 +10,7 @@ import "./Inventory.css";
 export default function Inventory() {
   const { user, loading, error, retry } = useAuth();
   const location = useLocation();
-  const preview = import.meta.env.MODE === "demo" && import.meta.env.VITE_ENABLE_MOCKS !== "false";
-
-  if (!preview && (loading || !user)) {
+  if (loading || !user) {
     return (
       <GamePopup title="Inventory" className="inventory-popup">
         <div className="inventory__workspace" aria-busy={loading}>
@@ -28,7 +26,7 @@ export default function Inventory() {
   }
 
   // A different account starts a fresh request and clears the selected item.
-  return <InventoryContents key={preview ? "demo" : user.id} />;
+  return <InventoryContents key={user.id} />;
 }
 
 function InventoryContents() {

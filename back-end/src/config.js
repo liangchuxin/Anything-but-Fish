@@ -32,9 +32,6 @@ function readConfig(env = process.env, { requireDatabase = true } = {}) {
   if ((requireDatabase || authEnabled) && (!env.JWT_SECRET || env.JWT_SECRET.length < 32 || /^(replace|change|your)[_-]/i.test(env.JWT_SECRET))) {
     throw new Error("Set JWT_SECRET to a random secret of at least 32 characters.");
   }
-  if ((requireDatabase || authEnabled) && (!env.COOKIE_SECRET || env.COOKIE_SECRET.length < 32 || /^(replace|change|your)[_-]/i.test(env.COOKIE_SECRET))) {
-    throw new Error("Set COOKIE_SECRET to a stable random secret of at least 32 characters.");
-  }
   const frontends = (env.FRONTEND_ORIGIN || "http://localhost:5173").split(",").map((value) => {
     const url = httpUrl(value.trim(), "FRONTEND_ORIGIN");
     if (url.href !== `${url.origin}/`) throw new Error("FRONTEND_ORIGIN must contain only origins separated by commas.");
@@ -49,20 +46,17 @@ function readConfig(env = process.env, { requireDatabase = true } = {}) {
     throw new Error("Production requires secure cookies and an HTTPS frontend URL.");
   }
   const cookieName = env.AUTH_SESSION_COOKIE || "abf_session";
-  if (!/^[A-Za-z0-9_-]+$/.test(cookieName) || cookieName === "abf_chat_guest") throw new Error("AUTH_SESSION_COOKIE is not a valid cookie name.");
+  if (!/^[A-Za-z0-9_-]+$/.test(cookieName)) throw new Error("AUTH_SESSION_COOKIE is not a valid cookie name.");
   const dbName = env.MONGODB_DB_NAME || "anything_but_fish";
   if (!/^[A-Za-z0-9_-]+$/.test(dbName)) throw new Error("MONGODB_DB_NAME contains unsupported characters.");
   return {
-    authEnabled, mongodbUri, dbName, jwtSecret: env.JWT_SECRET, cookieSecret: env.COOKIE_SECRET, cookieName, secureCookies, sameSite,
+    authEnabled, mongodbUri, dbName, jwtSecret: env.JWT_SECRET, cookieName, secureCookies, sameSite,
     frontendOrigin: frontends[0].origin,
     frontendOrigins: frontends.map((url) => url.origin),
     port: integer(env.PORT, 8000, "PORT", 1, 65535),
     sessionTtlSeconds: integer(env.AUTH_SESSION_TTL_SECONDS, 604800, "AUTH_SESSION_TTL_SECONDS", 60, 2592000),
     trustProxy: integer(env.TRUST_PROXY, 0, "TRUST_PROXY", 0, 5),
     authRateLimit: 30,
-    chatRateLimit: 20,
-    openaiApiKey: env.OPENAI_API_KEY?.trim() || "",
-    openaiModel: env.OPENAI_MODEL?.trim() || "",
   };
 }
 

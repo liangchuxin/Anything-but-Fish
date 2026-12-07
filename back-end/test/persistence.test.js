@@ -1,150 +1,143 @@
 "use strict";
 const { expect } = require("chai");
+const { createHmac } = require("node:crypto");
 const { mock } = require("node:test");
+const request = require("supertest");
 const mongoose = require("mongoose");
-const { createModels, connectDatabase } = require("../src/database.js");
-const { loadConversation, sendConversationMessage, MAX_STORED_MESSAGES } = require("../src/services/conversations.js");
+const { createApp } = require("../src/app");
+const { readConfig } = require("../src/config");
+const { createModels, connectDatabase } = require("../src/database");
 
-const player = { ownerKey: "guest:opaque-hash", expiresAt: new Date(Date.now() + 60000) };
-const query = (value) => ({ sort() { return this; }, limit() { return this; }, lean: async () => value });
-async function fails(promise, status) {
-  try { await promise; expect.fail("Expected rejection"); }
-  catch (error) { expect(error.status).to.equal(status); }
+let identity = 0;
+const messages = (count) => Array.from({ length: count }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `Message ${i}` }));
+
+function fixture(initial = [], generateChatReply = async () => "Reply") {
+  const id = (++identity).toString(16).padStart(64, "0");
+  const config = readConfig({ MONGODB_URI: "mongodb://test.example.invalid", JWT_SECRET: "j".repeat(64), TRUST_PROXY: "1" }, { requireDatabase: false });
+  const secret = createHmac("sha256", config.jwtSecret).update("abf-chat-guest").digest("hex");
+  const signature = createHmac("sha256", secret).update(id).digest("base64").replace(/=+$/, "");
+  const cookie = `abf_chat_guest=${encodeURIComponent(`s:${id}.${signature}`)}`;
+  const state = { record: initial.length ? { _id: id, ownerKey: `guest:${id}`, characterId: "cislo", revision: initial.length / 2, messages: initial } : null, writes: 0 };
+  const ChatConversation = {
+    db: { readyState: 1 },
+    findOne(filter) {
+      return { lean: async () => state.record?.ownerKey === filter.ownerKey && state.record.characterId === filter.characterId ? structuredClone(state.record) : null };
+    },
+    async create(record) {
+      if (state.record) throw Object.assign(new Error("duplicate"), { code: 11000 });
+      state.writes += 1;
+      state.record = { _id: id, ...structuredClone(record) };
+      return state.record;
+    },
+    async findOneAndUpdate(filter, update) {
+      if (state.record.revision !== filter.revision) return null;
+      if (state.failWrite) throw new Error("private database failure");
+      state.writes += 1;
+      Object.assign(state.record, structuredClone(update.$set));
+      state.record.revision += update.$inc.revision;
+      return structuredClone(state.record);
+    },
+  };
+  const app = createApp({ config, models: { ChatConversation, PlayerProfile: { db: { readyState: 1 } } }, logger: { error() {} }, generateChatReply });
+  const client = (method, url = "/api/game/chat/cislo") => request(app)[method](url).set("Cookie", cookie).set("X-Forwarded-For", `127.0.2.${identity}`);
+  return { state, client };
 }
 
-function storage({ locked = true, committed = true, recent = [], failInsert = false, duplicate = false, offline = false } = {}) {
-  const conversation = { _id: "conversation", nextSequence: MAX_STORED_MESSAGES, expiresAt: player.expiresAt };
-  const writes = [];
-  const session = { transaction: true };
-  let inserts = 0, transactions = 0, unlocked = 0;
-  const models = { Conversation: {
-    findOneAndUpdate(filter, update) {
-      if (offline) throw new Error("offline");
-      if (update.$setOnInsert && duplicate) throw Object.assign(new Error(), { code: 11000 });
-      return query(update.$setOnInsert || locked ? conversation : null);
-    },
-    findOne: () => query(conversation),
-    async updateOne(filter, update, options) {
-      if (options) {
-        expect(filter.lockToken).to.be.a("string");
-        expect(filter.lockExpiresAt.$gt).to.be.instanceOf(Date);
-        expect(options.session).to.equal(session);
-        return { modifiedCount: committed ? 1 : 0 };
-      }
-      unlocked += 1;
-    },
-    db: { async transaction(fn, options) {
-      transactions += 1;
-      expect(options.writeConcern.w).to.equal("majority");
-      await fn(session);
-    } },
-  }, ChatMessage: {
-    find(filter) {
-      expect(filter.conversationId).to.equal(conversation._id);
-      expect(filter.$or[1].expiresAt.$gt).to.be.instanceOf(Date);
-      return query(recent);
-    },
-    async create(messages, options) {
-      inserts += 1;
-      expect(options.session).to.equal(session);
-      if (failInsert) throw new Error("write failed");
-      writes.push(...messages);
-    },
-    async deleteMany(filter, options) {
-      expect(options.session).to.equal(session);
-      expect(filter).to.deep.equal({ conversationId: "conversation", sequence: { $lt: 2 } });
-    },
-  } };
-  return { models, writes, stats: () => ({ inserts, transactions, unlocked }) };
-}
+describe("ChatConversation history and write boundaries (database doubles)", () => {
+  it("paginates 100 messages with a stable cursor after appending and pruning", async () => {
+    const { state, client } = fixture(messages(1000));
+    const latest = (await client("get").expect(200)).body;
+    expect(latest.messages).to.deep.equal(messages(1000).slice(900).map((entry, index) => ({ ...entry, sequence: 900 + index })));
+    expect(latest).to.include({ hasMore: true, nextBefore: 900 });
+    await client("post").send({ message: "New message" }).expect(200);
+    expect(state.record.messages).to.have.length(1000);
+    expect(state.record.messages[0].content).to.equal("Message 2");
+    const older = (await client("get", `/api/game/chat/cislo?before=${latest.nextBefore}`).expect(200)).body;
+    expect(older.messages).to.deep.equal(messages(1000).slice(800, 900).map((entry, index) => ({ ...entry, sequence: 800 + index })));
+    expect(older).to.include({ hasMore: true, nextBefore: 800 });
+    const oldest = (await client("get", "/api/game/chat/cislo?before=100").expect(200)).body;
+    expect(oldest.messages).to.deep.equal(messages(1000).slice(2, 100).map((entry, index) => ({ ...entry, sequence: 2 + index })));
+    expect(oldest).to.include({ hasMore: false, nextBefore: null });
+    expect((await client("get", "/api/game/chat/cislo?before=0").expect(200)).body.messages).to.deep.equal([]);
+  });
 
-describe("Conversation transactional boundaries", () => {
-  it("commits a complete turn with guest expiry and prunes to a bounded sequence range", async () => {
-    const recent = [{ role: "assistant", content: "Old reply" }, { role: "user", content: "Old question" }];
-    const db = storage({ recent, duplicate: true });
-    const result = await sendConversationMessage(db.models, player, "cislo", "New question", { unlockedFacts: [] }, async (input) => {
-      expect(input.history.map((item) => item.content)).to.deep.equal(["Old question", "Old reply"]);
-      expect(input.trustedContext.unlockedFacts).to.deep.equal([]);
+  it("stores a complete turn while sending only the latest 12 messages to the model", async () => {
+    const original = messages(1000);
+    const { state, client } = fixture(original, async (input) => {
+      expect(input.history).to.deep.equal(original.slice(-12));
+      expect(input.trustedContext).to.deep.equal({ relationshipTier: "reserved", unlockedFacts: [] });
       return " New reply ";
     });
-    expect(result).to.equal("New reply");
-    expect(db.writes.map((item) => [item.role, item.sequence, item.content])).to.deep.equal([
-      ["user", 1000, "New question"], ["assistant", 1001, "New reply"],
-    ]);
-    expect(db.writes.every((item) => item.expiresAt === player.expiresAt)).to.equal(true);
-    expect(db.stats()).to.deep.equal({ inserts: 1, transactions: 1, unlocked: 1 });
+    await client("post").send({ message: "New question" }).expect(200, { reply: "New reply" });
+    expect(state.record.messages.slice(-2)).to.deep.equal([{ role: "user", content: "New question" }, { role: "assistant", content: "New reply" }]);
+    expect(state.record.messages).to.have.length(1000);
+    expect(state.record.revision).to.equal(501);
+    expect(state.writes).to.equal(1);
+    expect(state.record.expiresAt).to.be.instanceOf(Date);
   });
 
-  it("does not write a partial turn on upstream failures and always releases its lease", async () => {
-    for (const reply of [null, "", " ", "x".repeat(4001), new Error("upstream")]) {
-      const db = storage();
-      try {
-        await sendConversationMessage(db.models, player, "cislo", "Hello", {}, async () => {
-          if (reply instanceof Error) throw reply;
-          return reply;
-        });
-        expect.fail();
-      } catch (error) { expect(error.status === 502 || error.message === "upstream").to.equal(true); }
-      expect(db.stats()).to.deep.equal({ inserts: 0, transactions: 0, unlocked: 1 });
+  it("returns empty history for missing or expired conversations and isolates another identity", async () => {
+    const { state, client } = fixture();
+    expect((await client("get").expect(200)).body).to.deep.equal({ messages: [], hasMore: false, nextBefore: null });
+    await client("post").send({ message: "Hello" }).expect(200);
+    expect((await client("get").expect(200)).body.messages).to.have.length(2);
+    state.record.ownerKey = `guest:${"f".repeat(64)}`;
+    expect((await client("get").expect(200)).body.messages).to.deep.equal([]);
+    state.record.ownerKey = `guest:${state.record._id}`;
+    state.record.expiresAt = new Date(0);
+    expect((await client("get").expect(200)).body.messages).to.deep.equal([]);
+  });
+
+  it("rejects failed replies and writes without returning an unsaved turn", async () => {
+    for (const reply of [null, " ", new Error("private upstream failure")]) {
+      const { state, client } = fixture(messages(2), async () => {
+        if (reply instanceof Error) throw reply;
+        return reply;
+      });
+      const response = await client("post").send({ message: "Hello" }).expect(reply instanceof Error ? 500 : 502);
+      expect(response.body.detail).not.to.include("private");
+      expect(state.writes).to.equal(0);
+      expect(state.record.messages).to.deep.equal(messages(2));
     }
+    const { state, client } = fixture(messages(2));
+    state.failWrite = true;
+    await client("post").send({ message: "Hello" }).expect(500);
+    expect(state.record.messages).to.deep.equal(messages(2));
   });
 
-  it("rejects active leases and fences a late worker before it can insert messages", async () => {
-    const active = storage({ locked: false });
-    await fails(sendConversationMessage(active.models, player, "cislo", "Hi", {}, async () => { expect.fail(); }), 409);
-    expect(active.stats()).to.deep.equal({ inserts: 0, transactions: 0, unlocked: 0 });
-    const stale = storage({ committed: false });
-    await fails(sendConversationMessage(stale.models, player, "cislo", "Hi", {}, async () => "Reply"), 409);
-    expect(stale.stats()).to.deep.equal({ inserts: 0, transactions: 1, unlocked: 1 });
-  });
-
-  it("propagates transaction failures and database outages rather than returning unsaved replies", async () => {
-    for (const options of [{ failInsert: true }, { offline: true }]) {
-      const db = storage(options);
-      try { await sendConversationMessage(db.models, player, "cislo", "Hi", {}, async () => "Reply"); expect.fail(); }
-      catch (error) { expect(error.message).to.equal(options.offline ? "offline" : "write failed"); }
-      expect(db.writes).to.deep.equal([]);
-      expect(db.stats().unlocked).to.equal(options.offline ? 0 : 1);
-    }
-  });
-
-  it("hides expired conversations and messages and paginates without changing identity", async () => {
-    const missing = { Conversation: { findOne: (filter) => {
-      expect(filter.ownerKey).to.equal(player.ownerKey);
-      expect(filter.$or[1].expiresAt.$gt).to.be.instanceOf(Date);
-      return query(null);
-    } } };
-    expect(await loadConversation(missing, player, "cislo")).to.deep.equal({ messages: [], hasMore: false, nextBefore: null });
-    const messages = Array.from({ length: 101 }, (_, i) => ({ role: i % 2 ? "user" : "assistant", content: "Hello", sequence: 200 - i }));
-    const models = { Conversation: { findOne: () => query({ _id: "conversation" }) }, ChatMessage: { find: (filter) => {
-      expect(filter.sequence).to.deep.equal({ $lt: 201 });
-      return query(messages);
-    } } };
-    const page = await loadConversation(models, player, "cislo", 201);
-    expect(page.messages).to.have.length(100);
-    expect(page.messages[0].sequence).to.equal(101);
-    expect(page.nextBefore).to.equal(101);
-    expect(page.hasMore).to.equal(true);
-    models.ChatMessage.find = () => query([]);
-    expect((await loadConversation(models, player, "cislo")).hasMore).to.equal(false);
+  it("rejects a stale revision rather than overwriting a competing turn", async () => {
+    const { state, client } = fixture(messages(2), async () => {
+      state.record.revision += 1;
+      state.record.messages.push({ role: "user", content: "Other question" }, { role: "assistant", content: "Other reply" });
+      return "Stale reply";
+    });
+    await client("post").send({ message: "Hello" }).expect(409);
+    expect(state.writes).to.equal(0);
+    expect(state.record.messages.at(-1).content).to.equal("Other reply");
   });
 });
 
 describe("Mongoose schema and connection safeguards", () => {
   afterEach(() => mock.restoreAll());
-  it("defines identity/message uniqueness, TTL indexes, and stored message validation", async () => {
+  it("uses public collections and validates bounded embedded messages, settings, and saves", async () => {
     const connection = mongoose.createConnection();
     try {
       const models = createModels(connection);
-      for (const name of ["GuestProfile", "Conversation", "ChatMessage", "ChatRateBucket", "Session", "PasswordResetToken"]) {
+      expect(Object.keys(models).sort()).to.deep.equal(["ChatConversation", "PasswordResetToken", "PlayerProfile", "Session", "User"]);
+      expect(models.ChatConversation.collection.name).to.equal("chatConversations");
+      expect(models.ChatConversation.schema.indexes()).to.deep.include([{ ownerKey: 1, characterId: 1 }, { unique: true }]);
+      for (const name of ["ChatConversation", "Session", "PasswordResetToken"]) {
         expect(models[name].schema.indexes().some(([fields, options]) => fields.expiresAt && options.expireAfterSeconds === 0)).to.equal(true);
       }
-      expect(models.Conversation.schema.indexes()).to.deep.include([{ ownerKey: 1, characterId: 1 }, { unique: true }]);
-      expect(models.ChatMessage.schema.indexes()).to.deep.include([{ conversationId: 1, sequence: -1 }, { unique: true }]);
-      try {
-        await new models.ChatMessage({ content: "x".repeat(4001), role: "system" }).validate();
-        expect.fail("Expected schema validation to reject invalid messages");
-      } catch (error) { expect(error.errors).to.have.keys("content", "role", "conversationId", "sequence"); }
+      const conversation = new models.ChatConversation({ ownerKey: `user:${"a".repeat(24)}`, characterId: "cislo", messages: messages(1000) });
+      await conversation.validate();
+      conversation.messages.push({ role: "assistant", content: "Too many" });
+      expect(conversation.validateSync().errors).to.have.property("messages");
+      conversation.messages = [{ role: "system", content: "Forbidden" }];
+      expect(conversation.validateSync().errors).to.have.property("messages.0.role");
+      const profile = new models.PlayerProfile({ userId: "a".repeat(24) });
+      expect(profile.settings.language).to.equal("en");
+      expect(profile.saveSlots).to.have.length(0);
     } finally { await connection.close(); }
   });
 

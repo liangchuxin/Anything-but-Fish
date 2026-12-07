@@ -1,30 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import GamePopup from "./GamePopup";
 import GameDataStatus from "./GameDataStatus";
-import { useGameData } from "../hooks/useGameData";
-import { updateSettings } from "../lib/game-api";
+import { useGameSettings } from "../settings/GameSettingsContext";
 import "./Settings.css";
 
-const labels = {
-  en: { title: "Settings", sound: "Sound effects", ambient: "Ambient sound", language: "Language", apply: "Apply settings", saving: "Applying…", saved: "Settings applied.", timeout: "This is taking too long. Please try again." },
-  zh: { title: "设置", sound: "音效音量", ambient: "环境音音量", language: "语言", apply: "应用设置", saving: "正在应用…", saved: "设置已应用。", timeout: "请求超时，请重试。" },
-};
-
 export default function Settings() {
-  const { data, loading, error, retry } = useGameData("settings");
+  const { data, loading, error, retry, saveSettings } = useGameSettings();
   const [draft, setDraft] = useState(null);
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState("");
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState("");
   const request = useRef(null);
-  const copy = labels[draft?.language || "en"];
+  const copy = data?.labels.en;
 
   useEffect(() => { if (data) setDraft(data.settings); }, [data]);
   useEffect(() => () => { request.current?.abort(); request.current = null; }, []);
 
   function change(field, value) {
     setDraft((previous) => ({ ...previous, [field]: value }));
-    setSaved(false);
+    setSaved("");
     setSaveError("");
   }
 
@@ -36,14 +30,11 @@ export default function Settings() {
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 10000);
     setBusy(true);
-    setSaved(false);
+    setSaved("");
     setSaveError("");
     try {
-      const result = await updateSettings(draft, { signal: controller.signal });
-      if (!controller.signal.aborted) {
-        setDraft(result.settings);
-        setSaved(true);
-      }
+      const message = await saveSettings(draft, { signal: controller.signal });
+      if (!controller.signal.aborted) setSaved(message);
     } catch (failure) {
       if (request.current !== controller) return;
       if (timedOut) setSaveError(copy.timeout);
@@ -58,8 +49,8 @@ export default function Settings() {
   }
 
   return (
-    <GamePopup title={copy.title} className="settings-popup">
-      {loading || error || !draft ? <GameDataStatus loading={loading} error={error} onRetry={retry} /> : (
+    <GamePopup title={copy?.title || "Settings"} className="settings-popup">
+      {loading || error || !draft || !copy ? <GameDataStatus loading={loading} error={error} onRetry={retry} /> : (
         <form className="settings-form" onSubmit={apply}>
           <fieldset disabled={busy}>
             <div className="settings-form__control">
@@ -73,13 +64,12 @@ export default function Settings() {
             <div className="settings-form__control settings-form__language">
               <label htmlFor="game-language">{copy.language}</label>
               <select id="game-language" value={draft.language} onChange={(event) => change("language", event.target.value)}>
-                <option value="en">English</option>
-                <option value="zh">Chinese</option>
+                {data.languages.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
               </select>
             </div>
             <button className="settings-form__apply" type="submit">{busy ? copy.saving : copy.apply}</button>
           </fieldset>
-          {saved && <p className="settings-form__feedback" role="status">{copy.saved}</p>}
+          {saved && <p className="settings-form__feedback" role="status">{saved}</p>}
           {saveError && <p className="settings-form__feedback settings-form__feedback--error" role="alert">{saveError}</p>}
         </form>
       )}
