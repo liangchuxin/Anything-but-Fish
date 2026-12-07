@@ -7,10 +7,11 @@ const { connectDatabase } = require("./database");
 const { createApp } = require("./app");
 
 let database;
+let config;
 
 async function start() {
-  const config = readConfig(process.env, { requireDatabase: process.env.NODE_ENV === "production" });
-  if (config.authEnabled) database = await connectDatabase(config);
+  config = readConfig(process.env);
+  database = await connectDatabase(config);
   const app = createApp({ config, models: database?.models });
   const server = app.listen(config.port, () => {
     console.log(`API listening on port ${config.port}; ${database ? "MongoDB connected" : "authentication unavailable (MongoDB not configured)"}.`);
@@ -32,7 +33,7 @@ async function start() {
 
 start().catch(async (error) => {
   // Database driver messages can contain credentials; only configuration errors are printed in full.
-  console.error(error.name === "Error" ? error.message : `MongoDB startup failed (${error.name}). Check credentials and Atlas network access.`);
+  console.error(!config ? error.message : `MongoDB startup failed (${error.name}). Check credentials and Atlas network access.`);
   if (database) await database.connection.close();
   process.exitCode = 1;
 });

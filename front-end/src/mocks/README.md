@@ -1,6 +1,6 @@
 # Game preview with MSW
 
-Run `npm run dev` from `front-end`. MSW starts in the browser and intercepts the
+Run `VITE_ENABLE_MOCKS=true npm run dev` from `front-end`. MSW starts in the browser and intercepts the
 six game GET endpoints and three write operations below. Pages continue using
 the regular fetch API layer. No separate mock server or MongoDB is needed.
 
@@ -48,8 +48,8 @@ of player progress.
 ## Configuration
 
 - `VITE_ENABLE_MOCKS`: `false` forces mocks off; `true` explicitly enables them.
-  Without an override, development and demo mode enable mocks, and a normal
-  production build disables them.
+  Without an override, only explicit demo mode enables mocks. Normal development
+  and production builds use the real APIs.
 - `VITE_MOCK_SCENARIO`: `demo` (default), `empty`, or `error`.
 - `VITE_MOCK_DELAY_MS`: response delay in milliseconds, default `250`.
 
@@ -63,9 +63,9 @@ can show error and retry controls. The delay lets you inspect loading states.
 Run these from `front-end`, restarting Vite when changing options:
 
 ```sh
-VITE_MOCK_SCENARIO=empty npm run dev
-VITE_MOCK_SCENARIO=error npm run dev
-VITE_MOCK_DELAY_MS=1000 npm run dev
+VITE_ENABLE_MOCKS=true VITE_MOCK_SCENARIO=empty npm run dev
+VITE_ENABLE_MOCKS=true VITE_MOCK_SCENARIO=error npm run dev
+VITE_ENABLE_MOCKS=true VITE_MOCK_DELAY_MS=1000 npm run dev
 VITE_ENABLE_MOCKS=false npm run dev
 ```
 

@@ -1,4 +1,5 @@
 "use strict";
+const { openTestDatabase, clearTestDatabase, closeTestDatabase } = require("./database");
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -107,31 +108,21 @@ describe("Chapter reward and unlock helpers", () => {
 
 describe("MongoDB chapter progress and rewards", function () {
   let database, models, config, app;
-  const dbName = `abf_chapter_test_${randomBytes(8).toString("hex")}`;
   const logger = { error() {} };
 
   before(async function () {
-    if (!process.env.TEST_MONGODB_URI) return this.skip();
-    config = readConfig({ MONGODB_URI: process.env.TEST_MONGODB_URI, MONGODB_DB_NAME: dbName, JWT_SECRET: "c".repeat(64) });
-    database = await connectDatabase(config);
+    database = await openTestDatabase("chapter", { JWT_SECRET: "c".repeat(64), COOKIE_SECRET: "s".repeat(64) });
+    if (!database) return this.skip();
+    config = database.config;
     models = database.models;
     app = createApp({ config, models, logger });
   });
 
   afterEach(async () => {
-    if (models) await Promise.all(Object.values(models).map((model) => model.deleteMany({})));
+    await clearTestDatabase(database);
   });
 
-  after(async () => {
-    if (!database) return;
-    try {
-      expect(database.connection.name).to.equal(dbName);
-      expect(dbName).to.match(/^abf_chapter_test_[a-f0-9]{16}$/);
-      await database.connection.dropDatabase();
-    } finally {
-      await database.connection.close();
-    }
-  });
+  after(async () => { await closeTestDatabase(database); });
 
   async function player(email = "reader@example.com") {
     const user = await models.User.create({ email, passwordHash: dummyPasswordHash });

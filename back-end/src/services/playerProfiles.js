@@ -79,11 +79,12 @@ function getUnlockedFactIds(profile) {
 function getUnlockedChatContext(profile, characterId) {
   const progress = profile?.characterProgress?.find((entry) => entry.characterId === characterId);
   if (!progress) return null;
-  const relationshipTier = progress.relationshipTier === "more_open" ? "more_open" : "reserved";
+  if (!profile.userId && characterId !== "cislo") return null;
+  const relationshipTier = profile.userId && progress.relationshipTier === "more_open" ? "more_open" : "reserved";
   const character = getCharacterProfile(characterId, relationshipTier);
   if (!character) return null;
 
-  const unlockedFacts = getUnlockedFactIds(profile)
+  const unlockedFacts = (profile.userId ? getUnlockedFactIds(profile) : [])
     .map(getStoryFact)
     .filter((fact) => fact.characterIds.includes(characterId) && fact.timelines.includes(character.timeline))
     .map((fact) => fact.text);

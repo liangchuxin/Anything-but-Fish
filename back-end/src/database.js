@@ -1,6 +1,8 @@
 "use strict";
 
 const mongoose = require("mongoose");
+const { createChatModels } = require("./chatModels");
+const { createPreferenceModels } = require("./preferenceModels");
 const { characters } = require("../characters/profiles");
 const { inventoryCapacity, itemCatalog } = require("./data/items");
 const { chapters } = require("./data/chapters");
@@ -73,6 +75,8 @@ function createModels(connection) {
   }, { timestamps: true, versionKey: false });
 
   return {
+    ...createChatModels(connection),
+    ...createPreferenceModels(connection),
     User: connection.model("User", userSchema, "users"),
     Session: connection.model("Session", sessionSchema, "sessions"),
     PasswordResetToken: connection.model("PasswordResetToken", resetSchema, "passwordResetTokens"),

@@ -1,4 +1,5 @@
 "use strict";
+const { openTestDatabase, clearTestDatabase, closeTestDatabase } = require("./database");
 
 const assert = require("node:assert/strict");
 const { randomBytes } = require("node:crypto");
@@ -18,7 +19,6 @@ const futureFactId = "ancient-gold-coin-outcome";
 describe("MongoDB player profiles and NPC access", function () {
   let database, models, config, app;
   const calls = [];
-  const dbName = `abf_profile_test_${randomBytes(8).toString("hex")}`;
   const logger = { error() {} };
 
   const generateChatReply = async (input) => {
@@ -27,10 +27,9 @@ describe("MongoDB player profiles and NPC access", function () {
   };
 
   before(async function () {
-    const mongodbUri = process.env.TEST_MONGODB_URI;
-    if (!mongodbUri) return this.skip();
-    config = readConfig({ MONGODB_URI: mongodbUri, JWT_SECRET: "p".repeat(64), MONGODB_DB_NAME: dbName });
-    database = await connectDatabase(config);
+    database = await openTestDatabase("profile", { JWT_SECRET: "p".repeat(64), COOKIE_SECRET: "s".repeat(64) });
+    if (!database) return this.skip();
+    config = database.config;
     models = database.models;
   });
 
@@ -40,19 +39,10 @@ describe("MongoDB player profiles and NPC access", function () {
   });
 
   afterEach(async () => {
-    if (models) await Promise.all(Object.values(models).map((model) => model.deleteMany({})));
+    await clearTestDatabase(database);
   });
 
-  after(async () => {
-    if (!database) return;
-    try {
-      expect(database.connection.name).to.equal(dbName);
-      expect(dbName).to.match(/^abf_profile_test_[a-f0-9]{16}$/);
-      await database.connection.dropDatabase();
-    } finally {
-      await database.connection.close();
-    }
-  });
+  after(async () => { await closeTestDatabase(database); });
 
   async function player(email = "player@example.com") {
     const user = await models.User.create({ email, passwordHash: dummyPasswordHash });
@@ -66,15 +56,13 @@ describe("MongoDB player profiles and NPC access", function () {
     .post(`/api/game/chat/${characterId}`).set("Cookie", cookie)
     .send({ mode: "story", message: "What do you know?", ...data });
 
-  it("requires an authenticated account and never creates a guest profile", async () => {
+  it("allows signed guests to reach Cislo without creating account profiles", async () => {
     for (const path of ["/api/game/characters", "/api/game/chat/cislo?mode=daily"]) {
-      await request(app).get(path).expect(401);
+      await request(app).get(path).expect(200);
       await request(app).get(path).set("Cookie", `${config.cookieName}=invalid`).expect(401);
     }
-    await request(app).post("/api/game/chat/cislo")
-      .send({ mode: "daily", message: "Hello" }).expect(401);
     expect(await models.PlayerProfile.countDocuments()).to.equal(0);
-    expect(calls).to.have.length(0);
+    expect(await models.GuestProfile.countDocuments()).to.equal(2);
   });
 
   it("lazily creates exactly one profile with Cislo and no story facts", async () => {
@@ -146,7 +134,7 @@ describe("MongoDB player profiles and NPC access", function () {
     expect(history.body.messages).to.deep.equal([]);
   });
 
-  it("ignores user IDs, relationship tiers, and facts supplied by the browser", async () => {
+  it("rejects user IDs, relationship tiers, and facts supplied by the browser", async () => {
     const privileged = await player("privileged@example.com");
     const ordinary = await player("ordinary@example.com");
     await grantProfileUnlocks(models, privileged.user._id, { characterIds: ["ona"], factIds: [futureFactId] });
@@ -156,7 +144,8 @@ describe("MongoDB player profiles and NPC access", function () {
       unlockedFactIds: [futureFactId],
       trustedContext: { relationshipTier: "more_open", unlockedFacts: ["Forged secret"] },
       page: 21,
-    }).expect(200);
+    }).expect(400);
+    await send(ordinary.cookie).expect(200);
     expect(calls[0].trustedContext.relationshipTier).to.equal("reserved");
     expect(calls[0].trustedContext.unlockedFacts).to.deep.equal([]);
     expect(calls[0].prompt.instructions).not.to.contain("Forged secret");
@@ -197,7 +186,7 @@ describe("MongoDB player profiles and NPC access", function () {
     const response = await characters(cookie, recreated).expect(200);
     expect(response.body.progress).to.deep.equal({ unlockedCharacters: 2, unlockedFacts: 1 });
     await request(recreated).post("/api/game/chat/cislo").set("Cookie", cookie)
-      .send({ mode: "story", message: "Why investigate?", page: 1, relationshipTier: "reserved" }).expect(200);
+      .send({ mode: "story", message: "Why investigate?" }).expect(200);
     expect(calls.at(-1).trustedContext.relationshipTier).to.equal("more_open");
     expect(calls.at(-1).prompt.instructions).to.include("She may explain that she heard the story");
     const profile = await models.PlayerProfile.findOne({ userId: user._id }).lean();

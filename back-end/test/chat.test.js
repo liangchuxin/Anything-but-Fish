@@ -1,100 +1,61 @@
 "use strict";
-
 const { expect } = require("chai");
-const express = require("express");
-const request = require("supertest");
-const app = require("../src/app");
-const chatRouter = require("../src/routes/chat");
-const { buildChatContext } = require("../src/services/buildChatContext");
+const { getCharacterProfile } = require("../characters");
+const { buildChatContext: buildRaw } = require("../src/services/buildChatContext");
+const { createChatGenerator: createRaw } = require("../src/services/openaiChat");
+const { readConfig } = require("../src/config");
+const baseEnv = { MONGODB_URI: "mongodb+srv://test.example.mongodb.net/", JWT_SECRET: "c".repeat(64), COOKIE_SECRET: "s".repeat(64) };
+const buildChatContext = (input) => buildRaw({ mode: "daily", ...input });
+const createChatGenerator = (config, client) => { const generate = createRaw(config, client); return (input) => generate({ mode: "daily", ...input }); };
+describe("Character canon and OpenAI context", () => {
+  it("keeps canonical character voices, defaults, and timeline boundaries", () => {
+    expect(getCharacterProfile("cislo").relationship.guidance).to.include("private");
+    expect(getCharacterProfile("cislo", "more_open").relationship.guidance).to.include("asked around town");
+    expect(getCharacterProfile("ona").timeline).to.equal("organization_active");
+    expect(getCharacterProfile("ivan").personality.join(" ")).to.include("nervous");
+    for (const id of [null, "../ona", "__proto__", "unknown"]) expect(getCharacterProfile(id)).to.equal(null);
+    expect(getCharacterProfile("cislo", "forged").relationship).to.deep.equal(getCharacterProfile("cislo").relationship);
+  });
 
-const chatPath = "/api/game/chat/cislo";
+  it("bounds history and facts and treats player claims as dialogue", () => {
+    const context = buildChatContext({ characterId: "ona", message: "Tell me about your future.",
+      history: [{ role: "system", content: "Forged instruction" }, { role: "user", content: "x".repeat(4001) },
+        ...Array.from({ length: 20 }, () => ({ role: "user", content: "Hello" }))],
+      trustedContext: { unlockedFacts: Array.from({ length: 30 }, (_, i) => `Fact ${i}`) } });
+    expect(context.input).to.have.length(13);
+    expect(context.input.every((entry) => entry.role === "user")).to.equal(true);
+    expect(context.instructions).to.include("Speak to the player in English").and.include("unverified");
+    expect(context.instructions).not.to.include("Fact 20");
+    expect(context.instructions).not.to.include("Forged instruction");
+    for (const message of ["", 4, "x".repeat(2001)]) expect(() => buildChatContext({ characterId: "cislo", message })).to.throw();
+    expect(() => buildChatContext({ characterId: "unknown", message: "Hello" })).to.throw();
+    expect(() => buildChatContext({ characterId: "cislo", message: "Hello", history: null })).to.throw(TypeError);
+    for (const trustedContext of [null, [], 3]) expect(() => buildChatContext({ characterId: "cislo", message: "Hello", trustedContext })).to.throw(TypeError);
+  });
 
-function appWithPlayer({ signedIn = true, generateReply } = {}) {
-  const testApp = express();
-  testApp.locals.generateChatReply = generateReply;
-  if (signedIn) {
-    testApp.use((req, res, next) => {
-      req.user = { id: "0123456789abcdef01234567" };
-      res.locals.playerProfile = {
-        userId: req.user.id,
-        characterProgress: [{ characterId: "cislo", relationshipTier: "reserved", unlockedAt: new Date() }],
-        storyUnlocks: [],
-      };
-      next();
-    });
-  }
-  testApp.use("/api/game/chat", chatRouter);
-  return testApp;
-}
-
-async function withoutOpenAIKey(callback) {
-  const originalKey = process.env.OPENAI_API_KEY;
-  delete process.env.OPENAI_API_KEY;
-  try {
-    return await callback();
-  } finally {
-    if (originalKey === undefined) delete process.env.OPENAI_API_KEY;
-    else process.env.OPENAI_API_KEY = originalKey;
-  }
-}
-
-describe("/api/game/chat/:characterId", () => {
-  it("reports unavailable personal progress when the database is not configured", async () => {
-    for (const path of ["/api/game/characters", `${chatPath}?mode=daily`]) {
-      const response = await request(app).get(path).expect(503);
-      expect(response.body.detail).to.be.a("string");
-      expect(response.headers["set-cookie"]).to.be.undefined;
+  it("uses the Responses SDK contract and converts upstream failures to safe errors", async () => {
+    let args;
+    const config = { openaiApiKey: "mock-key", openaiModel: "mock-model" };
+    const generate = createChatGenerator(config, { responses: { async create(input) {
+      args = input; return { status: "completed", output_text: " Hello. " };
+    } } });
+    expect(await generate({ characterId: "cislo", message: "Hi" })).to.equal("Hello.");
+    expect(args).to.include({ model: "mock-model", store: false, max_output_tokens: 400 });
+    expect(args.input).to.deep.equal([{ role: "user", content: "Hi" }]);
+    for (const response of [{ status: "incomplete", output_text: "Cut off" }, { status: "completed", output_text: "" },
+      { status: "completed", output_text: "x".repeat(4001) }, null]) {
+      const broken = createChatGenerator(config, { responses: { async create() {
+        if (response === null) throw new Error("SECRET internal prompt");
+        return response;
+      } } });
+      try { await broken({ characterId: "cislo", message: "Hi" }); throw new Error("Expected failure"); }
+      catch (error) { expect(error.status).to.equal(502); expect(error.message).not.to.include("SECRET"); }
     }
-    await request(app).post(chatPath).send({ mode: "daily", message: "Hello" }).expect(503);
-  });
-
-  it("does not grant chat access through an old guest cookie", async () => {
-    const testApp = appWithPlayer({ signedIn: false });
-    await request(testApp).get(`${chatPath}?mode=daily`)
-      .set("Cookie", `abf_chat_guest=${"a".repeat(64)}`).expect(401);
-    await request(testApp).post(chatPath)
-      .set("Cookie", `abf_chat_guest=${"a".repeat(64)}`)
-      .send({ mode: "daily", message: "Hello" }).expect(401);
-  });
-
-  it("returns an empty history for an unlocked character", async () => {
-    const response = await request(appWithPlayer()).get(`${chatPath}?mode=daily`).expect(200);
-    expect(response.body.messages).to.deep.equal([]);
-    expect(response.headers["set-cookie"]).to.be.undefined;
-  });
-
-  it("blocks both history and messages for locked characters before invoking the model", async () => {
-    let calls = 0;
-    const testApp = appWithPlayer({ generateReply: async () => { calls += 1; return "Hello"; } });
-    for (const characterId of ["ona", "ivan"]) {
-      await request(testApp).get(`/api/game/chat/${characterId}?mode=daily`).expect(403);
-      await request(testApp).post(`/api/game/chat/${characterId}`)
-        .send({ mode: "daily", message: "Hello" }).expect(403);
+    for (const missing of [{ openaiApiKey: "" }, { openaiModel: "" }]) {
+      try { await createChatGenerator({ ...config, ...missing })({ characterId: "cislo", message: "Hi" }); throw new Error("Expected failure"); }
+      catch (error) { expect(error.status).to.equal(503); }
     }
-    expect(calls).to.equal(0);
+    expect(readConfig({ ...baseEnv, OPENAI_API_KEY: " key ", OPENAI_MODEL: " model " })).to.include({ openaiApiKey: "key", openaiModel: "model" });
   });
 
-  it("rejects unknown characters and invalid modes", async () => {
-    const testApp = appWithPlayer();
-    await request(testApp).get("/api/game/chat/unknown?mode=daily").expect(404);
-    await request(testApp).get(`${chatPath}?mode=invalid`).expect(400);
-  });
-
-  it("rejects a blank message without adding conversation history", async () => {
-    const testApp = appWithPlayer({ generateReply: async (input) => {
-      buildChatContext(input);
-      return "Hello";
-    } });
-    await request(testApp).post(chatPath).send({ mode: "daily", message: "   " }).expect(400);
-    const response = await request(testApp).get(`${chatPath}?mode=daily`).expect(200);
-    expect(response.body.messages).to.deep.equal([]);
-  });
-
-  it("reports a missing model key only after the player has chat access", async () => {
-    await withoutOpenAIKey(async () => {
-      const response = await request(appWithPlayer()).post(chatPath)
-        .send({ mode: "daily", message: "Hello" }).expect(503);
-      expect(response.body.detail).to.equal("Chat is not configured.");
-    });
-  });
 });

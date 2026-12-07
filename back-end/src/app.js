@@ -13,23 +13,20 @@ const chaptersRouter = require("./routes/chapters");
 const unlocksRouter = require("./routes/unlocks");
 const plotsRouter = require("./routes/plots");
 const chatRouter = require("./routes/chat");
+const { identifyChatPlayer } = require("./services/chatIdentity");
+const { createChatGenerator } = require("./services/openaiChat");
+const preferencesRouter = require("./routes/preferences");
 const { ensurePlayerProfile } = require("./services/playerProfiles");
 
 function createApp({ config = readConfig({}, { requireDatabase: false }), models, logger = console, generateChatReply } = {}) {
   const app = express();
-  app.locals.generateChatReply = generateChatReply;
+  app.locals.config = config;
+  app.locals.generateChatReply = generateChatReply || createChatGenerator(config);
   app.locals.models = models;
   const frontendOrigins = config.frontendOrigins ?? [config.frontendOrigin];
   app.disable("x-powered-by");
   app.set("trust proxy", config.trustProxy);
   app.use(helmet());
-  app.use(cors({
-    origin: frontendOrigins,
-    credentials: true,
-    methods: ["GET", "POST"],
-    allowedHeaders: ["Content-Type", "Accept"],
-  }));
-  app.use(cookieParser());
   app.use("/api", (req, res, next) => {
     res.set("Cache-Control", "no-store");
     if (req.get("origin") && !frontendOrigins.includes(req.get("origin"))) {
@@ -37,9 +34,12 @@ function createApp({ config = readConfig({}, { requireDatabase: false }), models
     }
     next();
   });
+  app.use(cors({ origin: frontendOrigins, credentials: true,
+    methods: ["GET", "POST", "PATCH", "PUT", "OPTIONS"], allowedHeaders: ["Content-Type", "Accept"] }));
+  app.use(cookieParser(config.cookieSecret));
 
   app.get("/api/health", (_req, res) => {
-    if (!models) return res.json({ status: "ok", authentication: "unavailable" });
+    if (!models) return res.status(503).json({ status: "unavailable" });
     const ready = models.User.db.readyState === 1;
     res.status(ready ? 200 : 503).json({ status: ready ? "ok" : "unavailable" });
   });
@@ -62,13 +62,20 @@ function createApp({ config = readConfig({}, { requireDatabase: false }), models
     res.locals.playerProfile = await ensurePlayerProfile(models, user._id);
     next();
   }
-  app.use("/api/game/characters", requirePlayerProfile, charactersRouter);
+  const chatIdentity = identifyChatPlayer({ config, models });
+  app.use("/api/game/characters", chatIdentity, charactersRouter);
   app.use("/api/game/collections", requirePlayerProfile, collectionsRouter);
   app.use("/api/game/plots", requirePlayerProfile, plotsRouter);
   app.use("/api/game/chapters", requirePlayerProfile, chaptersRouter);
   app.use("/api/game/unlocks", requirePlayerProfile, unlocksRouter);
   app.use("/api/game/inventory", requirePlayerProfile, inventoryRouter);
-  app.use("/api/game/chat", requirePlayerProfile, chatRouter);
+  app.use("/api/game/chat", chatIdentity, chatRouter);
+  app.use("/api/game", requirePreferencesProfile);
+  function requirePreferencesProfile(req, res, next) {
+    if (!["/settings", "/saves"].some((prefix) => req.path === prefix || req.path.startsWith(`${prefix}/`))) return next();
+    return requirePlayerProfile(req, res, next);
+  }
+  app.use("/api/game", preferencesRouter);
 
   app.use((_req, res) => res.status(404).json({ detail: "Not found" }));
   app.use((error, _req, res, _next) => {
@@ -76,6 +83,9 @@ function createApp({ config = readConfig({}, { requireDatabase: false }), models
     if (error.type === "entity.parse.failed") return res.status(400).json({ detail: "Send a valid JSON object." });
     if (error.type === "entity.too.large") return res.status(413).json({ detail: "The request is too large." });
     logger.error("API request failed.", { name: error.name });
+    if (/^Mongo/.test(error.name) || error.name === "MongooseError") {
+      return res.status(503).json({ detail: "The database is unavailable. Please try again shortly." });
+    }
     res.status(500).json({ detail: "The server could not complete your request. Please try again." });
   });
   return app;

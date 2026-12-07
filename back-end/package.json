@@ -5,8 +5,8 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "profile:grant": "node scripts/grant-profile-unlocks.js",
-    "test": "mocha --timeout 60000",
-    "coverage": "c8 mocha --timeout 60000"
+    "test": "mocha --require ./test/setup.js --timeout 60000 'test/**/*.test.js'",
+    "coverage": "c8 --all --include='src/**/*.js' --exclude='src/server.js' --check-coverage --lines=80 --functions=80 --branches=70 npm test"
   },
   "dependencies": {
     "cookie-parser": "1.4.7",

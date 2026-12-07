@@ -24,53 +24,49 @@ Anything but Fish began as a [course proposal](https://github.com/liangchuxin/ag
 
 ## Setup and Testing
 
-Requires Node.js 22.12 or newer. Start the frontend from the project root:
+Requires Node.js 22.12 or newer and MongoDB Atlas. Copy each frontend/backend
+`.env.example` to its own ignored `.env`. Keep `MONGODB_URI`, `MONGODB_DB_NAME`,
+`JWT_SECRET`, a separate stable `COOKIE_SECRET`, `OPENAI_API_KEY`, and
+`OPENAI_MODEL` in **back-end/.env**. Both secrets must have at least 32 random
+characters and remain stable across restarts. Configure Atlas Network Access
+for the backend host; see [backend setup and API contracts](back-end/readme.txt).
 
-```bash
-cd front-end
-npm install
-npm run dev
-```
+Run `npm install` and `npm run dev` in `back-end`; run the same commands in a
+second terminal in `front-end`, then open `http://localhost:5173`. Vite forwards
+`/api` to port 8000. Set `FRONTEND_ORIGIN` to the browser's exact origin. Frontend
+environment variables contain only public API/preview configuration.
 
-Open `http://localhost:5173` and choose **Continue without logging in**.
-MSW starts in the browser and mocks six game GET endpoints plus settings and
-save/load writes. No separate mock server or MongoDB is needed. The pages fetch
-their records and show loading, error/retry, and empty states. Every visitor
-starts with the same fixed demo profile, unrelated to login. Settings and saves
-stay in memory for the current browser page lifecycle and reset on refresh;
-they are not stored in a database. The original story JSON and artwork remain
-static content released with the app.
+NPC messages persist in MongoDB by verified player identity and character.
+Guests can talk to Cislo with a signed HttpOnly cookie and seven-day expiration;
+accounts retain their own history, unlocks, chapter progress, and inventory.
+Each conversation retains 1000 messages with paginated history; complete turns
+are committed atomically. Daily/story modes share the ongoing conversation.
+Server-side unlock and timeline checks control story context. Settings and three
+save slots now persist per account; saves store stable story entry IDs. Existing
+chapter completion, coin rewards, notifications, artwork, and overlays remain.
+Database failures return errors without switching to process memory.
 
-In Game, the backpack opens Inventory, the gear opens Settings, and the fishhook
-opens Save/Load. Inventory supports browsing only; item collection/submission,
-chat submission, and p5 interactions are still planned. Settings saves volume
-values and an English/Chinese choice, but audio playback and story translation
-are not connected yet. Only the settings panel's labels change language.
+Run `npm test` and `npm run coverage` in `back-end`. Unit tests use no database or
+OpenAI key. Atlas suites require `TEST_MONGODB_URI` pointing to a **separate Atlas
+test deployment**; without it, Mocha lists them as pending. They use unique
+randomly named databases and only clean databases created by that run. They
+never fall back to the application's URI. Tests cover JWT/session isolation,
+signed cookies, chat restart/expiry/concurrency, chapter access, inventory,
+settings, and saves. OpenAI calls are mocked.
 
-To use real registration and login, configure `back-end/.env` from its example
-with MongoDB Atlas credentials and a `JWT_SECRET`, then run `npm run dev` in
-`back-end` in a second terminal. MSW does not mock authentication; Vite forwards
-those `/api` requests to port 8000. See [backend setup](back-end/readme.txt).
+Run `npm run test:api` and `npm run build` in `front-end` for API tests and the
+production build. Normal development and production use real APIs. For an
+explicit static preview, use `npm run build:demo` or `VITE_ENABLE_MOCKS=true`;
+preview fixtures are temporary and independent of real accounts. See
+[mock configuration](front-end/src/mocks/README.md). The current Render service
+builds this explicit demo. A persistent deployment also needs the backend and
+API routing; the Vite development proxy is not a production server.
 
-Run `npm run test:api` in `front-end` for game response and MSW handler tests
-without running services. `npm run build` creates a normal build with mocks off
-by default; `npm run build:demo` includes browser mocks for the course demo.
-`VITE_ENABLE_MOCKS=false` forces mocks off, and `true` explicitly enables them.
-Use `VITE_MOCK_SCENARIO=demo|empty|error` and `VITE_MOCK_DELAY_MS` to check page
-states; see [mock configuration](front-end/src/mocks/README.md). Auth integration
-tests remain `npm test` in `back-end` and use an isolated Atlas test database.
-
-Authentication stores accounts and salted password hashes in MongoDB, with JWTs
-in HttpOnly cookies and revocable sessions. The frontend uses native HTML forms
-and fetch; database credentials stay on the backend. Password recovery is currently
-unavailable; the application has no outgoing email integration or verification-code
-step. See [frontend setup](front-end/readme.txt)
-and [backend API contract](back-end/readme.txt). Game persistence is still planned.
-The Render configuration uses `build:demo` to host a static course preview with
-MSW game data. Real authentication still needs a separately deployed backend and
-API routing. A normal build with mocks disabled needs real game endpoints too;
-missing endpoints show errors rather than fallback data. Vite's proxy runs only
-in development.
+Authentication uses salted scrypt password hashes, HttpOnly JWT cookies, and
+revocable MongoDB sessions. Password recovery remains unavailable because no
+email delivery integration is configured. Static story text, profiles, and
+artwork remain version-controlled content. Audio playback, global translation,
+and item submission are still unfinished.
 
 
 ## Sprint 1 Plans

@@ -1,4 +1,5 @@
 "use strict";
+const { openTestDatabase, clearTestDatabase, closeTestDatabase } = require("./database");
 
 const { randomBytes } = require("node:crypto");
 const path = require("node:path");
@@ -8,15 +9,15 @@ const request = require("supertest");
 const jwt = require("jsonwebtoken");
 const { createApp } = require("../src/app.js");
 const { readConfig } = require("../src/config.js");
-const { connectDatabase } = require("../src/database.js");
+
 const { hashPassword, verifyPassword, hashToken, issueSession, readSession } = require("../src/security.js");
 
-dotenv.config({ path: path.join(__dirname, "../.env"), quiet: true });
+
 
 const email = "player@example.com";
 const password = "River-light-2026";
 const newPassword = "Archive-light-2026";
-const baseEnv = { MONGODB_URI: "mongodb://test.example.invalid", JWT_SECRET: "a".repeat(64) };
+const baseEnv = { MONGODB_URI: "mongodb://test.example.invalid", JWT_SECRET: "a".repeat(64), COOKIE_SECRET: "s".repeat(64) };
 
 describe("Authentication configuration and cryptography", () => {
   it("validates defaults and production cookie settings", () => {
@@ -28,7 +29,8 @@ describe("Authentication configuration and cryptography", () => {
 
   for (const settings of [
     { MONGODB_URI: "" }, { MONGODB_URI: "mongodb+srv://username:<db_password>@example.com/" },
-    { JWT_SECRET: "short" }, { JWT_SECRET: "replace_with_a_random_secret_of_at_least_32_characters" },
+    { COOKIE_SECRET: "" }, { COOKIE_SECRET: "short" }, { COOKIE_SECRET: "replace_with_a_random_secret_of_at_least_32_characters" },
+    { AUTH_SESSION_COOKIE: "abf_chat_guest" }, { JWT_SECRET: "short" }, { JWT_SECRET: "replace_with_a_random_secret_of_at_least_32_characters" },
     { PORT: "0" }, { PORT: "not-a-port" }, { AUTH_SESSION_TTL_SECONDS: "30" },
     { FRONTEND_ORIGIN: "bad" }, { FRONTEND_ORIGIN: "ftp://example.com" },
     { FRONTEND_ORIGIN: "http://user:password@example.com" }, { FRONTEND_ORIGIN: "https://example.com/api" },
@@ -80,32 +82,21 @@ describe("MongoDB authentication API", function () {
   let database, models, config, app;
   const logs = [];
   const logger = { error: (...args) => logs.push(args) };
-  const dbName = `abf_auth_test_${randomBytes(8).toString("hex")}`;
 
   before(async function () {
-    const mongodbUri = process.env.TEST_MONGODB_URI;
-    if (!mongodbUri) return this.skip();
-    config = { ...readConfig({ ...baseEnv, MONGODB_URI: mongodbUri }), dbName, authRateLimit: 500 };
-    try { database = await connectDatabase(config); }
-    catch (error) { throw new Error(`Test database connection failed (${error.name}). Check Atlas credentials and network access.`); }
+    database = await openTestDatabase("auth", { JWT_SECRET: "a".repeat(64), COOKIE_SECRET: "s".repeat(64) });
+    if (!database) return this.skip();
+    config = { ...database.config, authRateLimit: 500 };
     models = database.models;
     app = createApp({ config, models, logger });
   });
 
   afterEach(async () => {
-    if (models) await Promise.all(Object.values(models).map((model) => model.deleteMany({})));
+    await clearTestDatabase(database);
     logs.length = 0;
   });
 
-  after(async () => {
-    if (database) {
-      // The generated database belongs only to this run, never the configured app database.
-      expect(database.connection.name).to.equal(dbName);
-      expect(dbName).to.match(/^abf_auth_test_[a-f0-9]{16}$/);
-      await database.connection.dropDatabase();
-      await database.connection.close();
-    }
-  });
+  after(async () => { await closeTestDatabase(database); });
 
   const register = (data = { email, password }) => request(app).post("/api/auth/register").send(data);
   const login = (data = { email, password }) => request(app).post("/api/auth/login").send(data);

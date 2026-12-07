@@ -1,6 +1,6 @@
 // front-end/src/lib/chat-api.js
 
-const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL || "/api")
+const apiBaseUrl = (import.meta.env?.VITE_API_BASE_URL || "/api")
   .replace(/\/+$/, "");
 
 export const CHAT_MODES = Object.freeze({
@@ -79,30 +79,17 @@ async function requestChat(url, { method = "GET", body, signal } = {}) {
  *   ]
  * }
  */
-export async function getChatHistory(
-  characterId,
-  mode,
-  { signal } = {}
-) {
+export async function getChatPage(characterId, mode, { signal, before } = {}) {
   validateMode(mode);
-
-  const url = `${getCharacterUrl(characterId)}?mode=${encodeURIComponent(mode)}`;
+  const url = `${getCharacterUrl(characterId)}?mode=${encodeURIComponent(mode)}` + (before === undefined ? "" : `&before=${before}`);
   const data = await requestChat(url, { signal });
-
-  if (
-    !Array.isArray(data.messages) ||
-    !data.messages.every(
-      (item) =>
-        item &&
-        typeof item === "object" &&
-        (item.role === "user" || item.role === "assistant") &&
-        typeof item.content === "string"
-    )
-  ) {
+  if (!Array.isArray(data.messages) || !data.messages.every((item) => item && ["user", "assistant"].includes(item.role) && typeof item.content === "string")) {
     throw new Error("The chat server returned invalid messages.");
   }
-
-  return data.messages;
+  return data;
+}
+export async function getChatHistory(characterId, mode, options = {}) {
+  return (await getChatPage(characterId, mode, options)).messages;
 }
 
 /**
