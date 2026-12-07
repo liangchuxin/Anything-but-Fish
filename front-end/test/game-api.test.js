@@ -1,8 +1,42 @@
 import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
-import { gameRequest, saveGame, loadGame, updateSettings } from "../src/lib/game-api.js";
+import { gameRequest, saveGame, loadGame, updateSettings, completeGuide } from "../src/lib/game-api.js";
 
 afterEach(() => mock.restoreAll());
+
+test("story guide reads and completion use the account cookie and confirm the saved state", async () => {
+  const calls = [];
+  mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push([url, options.method, options.body]);
+    assert.equal(options.credentials, "include");
+    assert.equal(options.cache, "no-store");
+    return Response.json({ storyGuideSeen: options.method === "PATCH", mainMenuGuideSeen: false });
+  });
+  assert.deepEqual(await gameRequest("onboarding"), { storyGuideSeen: false, mainMenuGuideSeen: false });
+  assert.deepEqual(await completeGuide("storyGuideSeen"), { storyGuideSeen: true, mainMenuGuideSeen: false });
+  assert.deepEqual(calls, [
+    ["/api/game/onboarding", "GET", undefined],
+    ["/api/game/onboarding", "PATCH", '{"storyGuideSeen":true}'],
+  ]);
+  globalThis.fetch.mock.mockImplementation(async () => Response.json({ storyGuideSeen: false, mainMenuGuideSeen: true }));
+  await assert.rejects(completeGuide("storyGuideSeen"), /invalid response/);
+  globalThis.fetch.mock.mockImplementation(async () => Response.json({ storyGuideSeen: "false", mainMenuGuideSeen: false }));
+  await assert.rejects(gameRequest("onboarding"), /invalid response/);
+});
+
+test("main menu completion sends only its own flag and requires its own confirmation", async () => {
+  const fetch = mock.method(globalThis, "fetch", async (_url, options) => {
+    assert.deepEqual(JSON.parse(options.body), { mainMenuGuideSeen: true });
+    return Response.json({ storyGuideSeen: false, mainMenuGuideSeen: true });
+  });
+  assert.deepEqual(await completeGuide("mainMenuGuideSeen"), { storyGuideSeen: false, mainMenuGuideSeen: true });
+  await assert.rejects(completeGuide("other"), /Unknown guide/);
+  assert.equal(fetch.mock.callCount(), 1);
+  fetch.mock.mockImplementation(async () => Response.json({ storyGuideSeen: true, mainMenuGuideSeen: false }));
+  await assert.rejects(completeGuide("mainMenuGuideSeen"), /invalid response/);
+  fetch.mock.mockImplementation(async () => Response.json({ storyGuideSeen: true }));
+  await assert.rejects(gameRequest("onboarding"), /invalid response/);
+});
 
 const settingsContent = {
   labels: {
@@ -144,6 +178,17 @@ test("settings require complete server labels and distinct language choices", as
   response.labels.zh.sound = "音效音量";
   response.languages[1].value = "en";
   await assert.rejects(updateSettings(settings), /invalid response/);
+});
+
+test("guest settings defaults use the same validated server response", async () => {
+  const data = { settings: { soundVolume: 70, ambientVolume: 50, language: "en" }, ...settingsContent };
+  const fetch = mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(url, "/api/game/settings/defaults");
+    return Response.json(data);
+  });
+  assert.deepEqual(await gameRequest("settings/defaults"), data);
+  fetch.mock.mockImplementation(async () => Response.json({ settings: data.settings }));
+  await assert.rejects(gameRequest("settings/defaults"), /invalid response/);
 });
 
 test("save helpers report empty, missing, invalid, and failed requests clearly", async () => {

@@ -1,5 +1,6 @@
 "use strict";
 
+const { createHmac, randomBytes } = require("node:crypto");
 const express = require("express");
 const cookieParser = require("cookie-parser");
 const cors = require("cors");
@@ -13,24 +14,35 @@ const chaptersRouter = require("./routes/chapters");
 const unlocksRouter = require("./routes/unlocks");
 const plotsRouter = require("./routes/plots");
 const chatRouter = require("./routes/chat");
+const savesRouter = require("./routes/saves");
+const onboardingRouter = require("./routes/onboarding");
 const { createSettingsRouter } = require("./routes/settings");
+const { defaultSettings, labels, languages } = require("./data/settings");
 const { ensurePlayerProfile } = require("./services/playerProfiles");
+
+const GUEST_COOKIE_NAME = "abf_chat_guest";
+const GUEST_COOKIE_SECRET = randomBytes(32).toString("hex");
+const GUEST_COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 function createApp({ config = readConfig({}, { requireDatabase: false }), models, logger = console, generateChatReply } = {}) {
   const app = express();
   app.locals.generateChatReply = generateChatReply;
   app.locals.models = models;
   const frontendOrigins = config.frontendOrigins ?? [config.frontendOrigin];
+  const guestCookieSecret = config.jwtSecret
+    ? createHmac("sha256", config.jwtSecret).update("abf-chat-guest").digest("hex")
+    : GUEST_COOKIE_SECRET;
+
   app.disable("x-powered-by");
   app.set("trust proxy", config.trustProxy);
   app.use(helmet());
   app.use(cors({
     origin: frontendOrigins,
     credentials: true,
-    methods: ["GET", "POST", "PATCH"],
+    methods: ["GET", "POST", "PATCH", "PUT"],
     allowedHeaders: ["Content-Type", "Accept"],
   }));
-  app.use(cookieParser());
+  app.use(cookieParser(guestCookieSecret));
   app.use("/api", (req, res, next) => {
     res.set("Cache-Control", "no-store");
     if (req.get("origin") && !frontendOrigins.includes(req.get("origin"))) {
@@ -63,14 +75,57 @@ function createApp({ config = readConfig({}, { requireDatabase: false }), models
     res.locals.playerProfile = await ensurePlayerProfile(models, user._id);
     next();
   }
-  app.use("/api/game/characters", requirePlayerProfile, charactersRouter);
+
+  async function resolveChatPlayer(req, res, next) {
+    if (models) {
+      if (!models.PlayerProfile || models.PlayerProfile.db.readyState !== 1) {
+        throw new HttpError(503, "Player progress is unavailable. Check the server's database configuration.");
+      }
+      const user = await readAccount(req, { config, models });
+      if (user) {
+        req.user = { id: user.id };
+        res.locals.playerProfile = await ensurePlayerProfile(models, user._id);
+        res.locals.chatPlayerId = `user:${user.id}`;
+        return next();
+      }
+    }
+
+    let guestId = req.signedCookies?.[GUEST_COOKIE_NAME];
+    if (typeof guestId !== "string" || !/^[a-f0-9]{64}$/.test(guestId)) {
+      guestId = randomBytes(32).toString("hex");
+      res.cookie(GUEST_COOKIE_NAME, guestId, {
+        signed: true,
+        httpOnly: true,
+        secure: config.secureCookies,
+        sameSite: config.sameSite,
+        path: "/api/game",
+        maxAge: GUEST_COOKIE_MAX_AGE_MS,
+      });
+    }
+
+    res.locals.chatPlayerId = `guest:${guestId}`;
+    res.locals.playerProfile = {
+      characterProgress: [
+        { characterId: "cislo", relationshipTier: "reserved", unlockedAt: null },
+      ],
+      storyUnlocks: [],
+    };
+    next();
+  }
+
+  app.use("/api/game/characters", resolveChatPlayer, charactersRouter);
   app.use("/api/game/collections", requirePlayerProfile, collectionsRouter);
   app.use("/api/game/plots", requirePlayerProfile, plotsRouter);
   app.use("/api/game/chapters", requirePlayerProfile, chaptersRouter);
   app.use("/api/game/unlocks", requirePlayerProfile, unlocksRouter);
   app.use("/api/game/inventory", requirePlayerProfile, inventoryRouter);
-  app.use("/api/game/chat", requirePlayerProfile, chatRouter);
+  app.use("/api/game/chat", resolveChatPlayer, chatRouter);
+  app.get("/api/game/settings/defaults", (_req, res) => {
+    res.json({ settings: defaultSettings, labels, languages });
+  });
   app.use("/api/game/settings", requirePlayerProfile, createSettingsRouter());
+  app.use("/api/game/saves", requirePlayerProfile, savesRouter);
+  app.use("/api/game/onboarding", requirePlayerProfile, onboardingRouter);
 
   app.use((_req, res) => res.status(404).json({ detail: "Not found" }));
   app.use((error, _req, res, _next) => {
@@ -83,6 +138,5 @@ function createApp({ config = readConfig({}, { requireDatabase: false }), models
   return app;
 }
 
-// Importing the app does not open a database connection or start a listener.
 module.exports = createApp();
 module.exports.createApp = createApp;

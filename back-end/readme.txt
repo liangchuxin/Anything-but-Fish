@@ -1,164 +1,141 @@
-Backend authentication service (Node.js + Express + Mongoose)
+Anything but Fish API (Express, Mongoose, MongoDB Atlas)
 
-Game previews use browser MSW in front-end/src/mocks. Start npm run dev in
-front-end; no separate mock server or MongoDB is needed for those screens.
-Six game GET endpoints plus settings and save/load writes are mocked. Auth
-requests still reach this service, and real registration/login require the setup
-below. All visitors start with the same demo profile, unrelated to authenticated
-player data. Mock settings and saves stay in memory for the current browser page
-lifecycle and reset on refresh; no game data is written to MongoDB.
-See ../front-end/src/mocks/README.md for game response shapes and scenarios.
-Game API and MSW tests run with npm run test:api from front-end.
+Setup
 
-Authentication setup
-
-Requires Node.js 22.12 or newer and MongoDB Atlas (transactions supported).
-Run from back-end on a new checkout:
-  npm install
-  cp .env.example .env
-
-In .env, replace username and <db_password> with Atlas database-user credentials.
-URL-encode special characters in the username/password. MONGODB_DB_NAME selects
-anything_but_fish; the URI has no database path. Allow the backend's IP in Atlas
-Network Access. Generate JWT_SECRET with:
+Requires Node.js 22.12 or newer and MongoDB Atlas with transaction support.
+In back-end run npm install, copy .env.example to .env, and configure:
+  MONGODB_URI       Atlas connection string; URL-encode database-user credentials
+  MONGODB_DB_NAME   application database name
+  JWT_SECRET       random secret of at least 32 characters
+  COOKIE_SECRET    separate stable random secret of at least 32 characters
+  OPENAI_API_KEY   backend-only OpenAI key
+  OPENAI_MODEL     an available model supporting the Responses API
+Generate each secret separately with:
   node -e "console.log(require('node:crypto').randomBytes(48).toString('hex'))"
-Paste the generated value into the private .env, never into a committed file.
+Keep actual credentials in the ignored back-end/.env. Keep secrets stable across
+restarts and API instances. No secrets belong in frontend environment variables.
+Allow the API host in Atlas Network Access and give the database user permission
+to create indexes and use transactions. Startup waits for the connection and
+indexes; missing database configuration or connection failure stops startup.
+No application data is migrated or deleted by setup.
 
-Start the backend with npm run dev (watch mode), or npm start. The API listens on
-PORT=8000 by default, after MongoDB connects and unique/TTL indexes are ready.
-GET /api/health reports database connectivity. A missing configuration or failed
-database connection stops startup. .env is loaded relative to src/server.js,
-independent of the shell's working directory; hosting environment values win.
-Keep actual credentials in back-end/.env. Frontend environment files contain
-only Atlas placeholders and do not establish a database connection.
+Run npm run dev (watch mode) or npm start in back-end. The default port is 8000.
+Run npm install and npm run dev in front-end, then open http://localhost:5173.
+Vite proxies /api to the backend. FRONTEND_ORIGIN must match the browser origin;
+multiple explicitly allowed origins may be comma separated. CORS supports
+credentialed GET, POST, PATCH, PUT, and OPTIONS only for configured origins.
+GET /api/health returns 200 for a connected database and 503 when unavailable.
+Database outages return a safe server error; there is no in-memory fallback.
 
-Start the frontend separately with npm run dev in front-end and open
-http://localhost:5173. Vite proxies /api/auth to http://127.0.0.1:8000. Keep
-FRONTEND_ORIGIN equal to the browser's exact origin, including its port.
+Production requires NODE_ENV=production, HTTPS frontend origins, and Secure
+cookies. AUTH_COOKIE_SECURE defaults to true in production; AUTH_COOKIE_SAME_SITE
+is lax by default. Cross-site hosting requires none and Secure cookies. Set
+TRUST_PROXY to the actual count of trusted reverse proxies. Prefer /api routing
+on the frontend origin. Render currently hosts an explicit static demo; a real
+persistent deployment also needs the backend and its private environment values.
 
-Frontend authentication API contract (all paths start with /api/auth):
-POST /register        { email, password } -> 201 { message }
-POST /login           { email, password } -> 200 { user: { id, email } }
-GET  /me                                 -> 200 { user: { id, email } }
-POST /logout          {}                  -> 204
-POST /forgot-password { email }          -> 503 { detail } (unavailable)
-POST /reset-password  { token, password } -> 200 { message }
+Authentication (/api/auth)
 
-Errors: { detail: "User-facing message" } with appropriate HTTP status.
-/me returns 401 when there is no valid session. Login sets an HS256-signed JWT in
-an HttpOnly cookie; the browser never stores it in localStorage. MongoDB sessions
-hold a hash of the JWT's random session ID, making logout immediately revocable.
-JWT issuer/audience/signature/expiry, MongoDB session expiry, and the user's auth
-version are checked on /me. Logout clears the cookie and deletes its session.
-The frontend sends cookies with credentials: include. Auth responses use no-store.
+POST /register { email, password } -> 201 { message }
+POST /login { email, password } -> { user: { id, email } }
+GET /me -> { user: { id, email } }
+POST /logout {} -> 204
+POST /forgot-password { email } -> 503 { detail } (recovery unavailable)
+POST /reset-password { token, password } -> { message }
 
-Requests with an Origin header must match FRONTEND_ORIGIN; POST requires JSON.
-CORS allows credentials only for that origin. Register/login/recovery/reset share
-a per-IP limit of 30 requests per 15 minutes. This limiter is process-local; use
-a shared store before scaling to multiple server instances. Set TRUST_PROXY to
-the exact number of trusted reverse proxies (0 for direct local connections).
-In production set NODE_ENV=production, AUTH_COOKIE_SECURE=true, and an HTTPS
-FRONTEND_ORIGIN. AUTH_COOKIE_SAME_SITE=lax fits same-site hosting. If frontend/API
-are on different sites, use none with secure cookies and account for browsers
-that restrict third-party cookies. Prefer serving /api from the frontend origin.
+Accounts, salted scrypt hashes, revocable sessions, and existing reset tokens are
+stored in MongoDB. Auth JWTs are HttpOnly cookies. Signature, issuer, audience,
+expiration, session ownership, and authVersion are checked server-side. Logout
+revokes the session. Password reset requires an existing hashed token and consumes
+it transactionally while revoking logins. There is no outgoing email integration.
+Auth mutation requests require JSON. The auth rate limiter remains per process.
 
-users stores normalized, unique email addresses, salted scrypt password hashes,
-authVersion, and timestamps. Email/password types and lengths are validated on
-the server (new passwords: 8-128 characters). Login and /me return only string id
-and email. Passwords, hashes, and token hashes are never returned to the browser.
+NPC chat and story (/api/game)
 
-There is no email delivery integration or verification-code step. Password
-recovery is currently unavailable: the frontend shows a notice without a send
-form, and forgot-password returns the same 503 response for every valid email.
-The API does not generate or deliver new reset tokens.
-Previously issued reset links remain valid until their tokens expire. The reset
-endpoint still requires a hashed token record in passwordResetTokens; an email
-address alone never authorizes changing a password. Reset atomically consumes
-the unexpired token, changes the password hash, increments authVersion, and
-deletes all sessions in a MongoDB transaction. Token expiry is checked on requests
-even before TTL cleanup runs.
+GET /characters -> { characters, progress }
+GET /chat/:characterId?mode=daily|story -> { messages, hasMore, nextBefore }
+GET /chat/:characterId?mode=daily|story&before=<sequence> -> earlier history
+POST /chat/:characterId { mode, message } -> { reply }
+GET /chapters/:chapterId/progress -> { chapterId, entryId, furthestEntryId, completedAt }
+POST /chapters/:chapterId/progress { entryId } -> saved progress
+POST /chapters/:chapterId/complete {} -> { progress, alreadyCompleted, awardedItems }
+POST /unlocks { chapterId, entryId } -> earned discovery identifiers
+GET /inventory -> { capacity, items }
+POST /inventory/claim { chapterId } -> inventory and awardedItems
+GET /collections -> unlocked collection items
+GET /plots -> unlocked archive categories
 
-Auth integration tests:
-  npm test
-Mocha/Chai/Supertest integration tests use TEST_MONGODB_URI, falling back to .env's
-MONGODB_URI. They create a random abf_auth_test_* database on Atlas and delete only
-that generated database after the run. Use a dedicated test cluster/account when
-available; the account must have permission to create/drop the test database.
-Reset-token fixtures are inserted only in the isolated test database.
-c8 enforces at least 80% line/function
-and 70% branch coverage for auth code (the server entrypoint is excluded).
+Chat retains daily/story prompt modes; both use one conversation per verified
+player and character. Omitted mode defaults to daily. All messages and replies
+are stored in MongoDB, with unique (ownerKey, characterId) and
+(conversationId, sequence) indexes. Retention is 1000 messages (500 complete turns)
+per conversation, with 100 messages per history page and 12 for OpenAI context.
+Messages must be 1-2000 characters; replies are bounded at 4000 characters.
+The 90-second database lease serializes concurrent sends across API instances.
+A majority-acknowledged transaction commits the pair, sequence, and pruning;
+a failed OpenAI request or transaction leaves no partial player-only turn.
+Expired workers cannot overwrite a newer lease. A simultaneous send returns 409;
+reload history before retrying if a send's outcome is uncertain.
 
-Game data structure review (game persistence is not implemented)
+Account identity always comes from the verified JWT/session, never a body userId.
+Without an account cookie, the API issues abf_chat_guest: a signed HttpOnly cookie
+containing only a random opaque identifier. COOKIE_SECRET signs it; MongoDB stores
+only its hash. The cookie and guest identity expire after seven days. Guest
+identity, conversation, message, and rate-limit records have TTL indexes; request
+queries enforce expiry before background deletion. An invalid/expired account
+cookie returns 401; an invalid/expired guest cookie receives a new guest identity.
+Guests can reach Cislo, with reserved relationship guidance and no story facts.
+They cannot unlock other characters or access account game data. Logging in uses
+account history; a valid guest cookie remains available after logout. Histories
+are never merged across identities.
 
-Current sources:
-- src/content/story/ancient-gold-coin.json in front-end contains one chapter with
-  id, title, a characters map, and 19 pages (14 dialogue and 5 archive pages).
-  Dialogue pages contain id/template/background/speaker/content; archive pages
-  contain id/template/blocks. Game.jsx currently renders only the dialogue pages.
-- Plots, Collections, ChooseCharacter, Inventory, Settings, and SaveLoad fetch
-  /api/game/plots, collections, characters, inventory, settings, and saves.
-  MSW handles these six GET requests plus PATCH settings, PUT saves/:id, and
-  POST saves/:id/load in development and the explicit demo build. These are
-  browser mocks, not implemented routes in this Express service. Fixtures live
-  in front-end/src/mocks/fixtures, separate from the page components.
-  Plots receives { id, title, collected, total, description[] } entries; these
-  counts describe the fixed demo player, not the authenticated account.
-- Collections receives { id, title, description }; artwork mappings remain in
-  the frontend. IDs such as photo-1 are still artwork/UI identifiers, not
-  canonical inventory item IDs.
-- The mock character catalog uses cislo independently of the chapter's speaker
-  keys (a, b, miner, etc.). These references still need reconciliation before
-  implementing shared game persistence.
-- Inventory browses mock items with counts and descriptions; collecting and
-  submitting items are not implemented. Game's backpack and Chat's backpack
-  open this overlay. The old /inventory route redirects to /game/1/inventory.
-- Game's gear opens Settings for soundVolume, ambientVolume, and language
-  (en or zh). Apply settings writes to mock memory and reopening reads it back.
-  Language changes only Settings labels; audio playback and global story
-  translation are not connected.
-- Game's fishhook opens Save/Load with three slots. It saves chapterTitle, page,
-  and savedAt, confirms replacement, and loads the saved numbered page. Settings
-  and saves reset on browser refresh; neither is tied to a real account or DB.
-- CharacterChat has a draft textarea but no submission, message history, or
-  memory persistence. p5 interactions are not implemented.
-- Auth forms call the implemented /api/auth/* routes and expect
-  { user: { id, email } } from login and /me.
+Existing account character grants, authored chapter checkpoints, timeline filters,
+and server-issued unlocks remain authoritative. Reading unlocks Ivan at entry
+1002, Ona at 1003, and authored story facts at later checkpoints. Completion and
+coin rewards retain revision checks and retry-safe reward claims. Client-supplied
+identities, histories, relationship tiers, and story facts are rejected by chat.
+Ona and Ivan remain in their first-assignment timeline. Static profiles, story
+text, scenes, and item catalogs remain version-controlled content.
 
-Implemented auth collections:
-- users: _id, normalized email (unique), passwordHash, authVersion, createdAt,
-  updatedAt. passwordHash/authVersion are excluded from normal model projections.
-- sessions: userId, tokenHash (unique), expiresAt (TTL), createdAt.
-- passwordResetTokens: userId (unique), tokenHash (unique), expiresAt (TTL),
-  createdAt, updatedAt. Tokens are single-use.
+OpenAI credentials are read only by the backend. The Responses client uses
+store:false, a 30-second timeout, no automatic retries, and 400 output tokens.
+Missing model/key returns 503, upstream failure 502. MongoDB rate buckets enforce
+20 valid sends per identity and 60 per IP per minute across processes/restarts.
+Errors use { detail }; logs never include driver messages, keys, or prompts.
 
-Proposed game data, based on the current screens (not implemented):
-- playerProgress: userId, slotId, chapterId, pageId, choices, version, updatedAt;
-  unique (userId, slotId). Save stable page IDs, not numbered /game URLs, since
-  inserting dialogue changes those numbers. Validate page/chapter references.
-- inventory: userId, itemId, quantity, acquiredAt; unique (userId, itemId).
-  Item submissions must validate ownership and apply rewards/progress together.
-- archiveUnlocks: userId, categoryId, entryId, fragmentId, unlockedAt; unique
-  (userId, categoryId, entryId, fragmentId). Derive collected counts from unlocks
-  and totals from the content catalog instead of storing display counters.
-- conversations: _id, userId, characterId, memorySummary, updatedAt; unique
-  (userId, characterId). messages: conversationId, role, content, createdAt,
-  indexed by (conversationId, createdAt, _id) for paginated history. Store messages
-  separately so a conversation document does not grow without bound.
+Settings and saves (/api/game, authenticated accounts)
 
-Content catalogs (chapters, characters, items, archive entries) need canonical IDs
-and explicit references between them. Artwork paths remain frontend assets.
-The original story JSON and artwork remain static content released with the app;
-dynamic player data belongs in MongoDB. A future real game API must return only
-unlocked archive fragments, derive userId from authentication, and serialize
-MongoDB _id as the frontend's string id.
+GET /settings -> { settings: { soundVolume, ambientVolume, language } }
+PATCH /settings { soundVolume, ambientVolume, language } -> { settings }
+GET /saves -> { slots: [{ id, save }] }
+PUT /saves/:id { chapterTitle, page } -> { slots }
+POST /saves/:id/load -> { chapterTitle, page }
 
-Auth uses Express, Mongoose, and JWT as required by instructions-2-back-end.md and
-instructions-3-database.md. Next backend work: persistent chapter progress and
-save/load, inventory and unlocks, then chat persistence. Existing game routes remain open for frontend
-development; future private game APIs must validate authentication server-side.
-render.yaml builds a static course demo with npm run build:demo in front-end.
-That build includes MSW game fixtures; it does not mock authentication. Real auth
-requires this service plus /api routing or an explicit VITE_API_BASE_URL with
-matching FRONTEND_ORIGIN/cookie configuration. The normal npm run build disables
-MSW by default and also needs real game endpoints. Vite's development proxy is
-not part of either static deployment.
+Settings persist in playerSettings (unique userId). Volumes are integers 0-100;
+language is en or zh. New accounts use 70/50/en. Three slots, slot-1 through slot-3,
+persist in saveSlots with a unique (userId, slotId) index. The UI still uses page
+numbers, but the database saves canonical chapter/entry IDs and resolves current
+page order when reading. Saving unread entries is rejected. Loading an empty
+slot returns 409; unknown slots return 404. Loading restores story position through
+existing progression rules and preserves inventory, rewards, and discoveries.
+
+Tests
+
+  npm test              backend unit/HTTP tests and optional Atlas suites
+  npm run coverage      c8: 80% lines/functions and 70% branches, excluding server.js
+  npm run test:api       in front-end: API contracts and explicit demo fixtures
+  npm run build          in front-end: production build with mocks disabled
+
+Atlas integration tests require TEST_MONGODB_URI in back-end/.env or the shell.
+Use an SRV URI from a separate Atlas test deployment with permission to create/drop
+temporary databases and indexes. The application deployment is rejected. Each
+suite generates an abf_<suite>_test_<random> database, overriding the URI database,
+and cleanup checks connection ownership and the exact generated name. Tests never
+fall back to MONGODB_URI. Without TEST_MONGODB_URI, Mocha reports these tests as
+pending, including authentication, chat restart/expiry/concurrency, inventory,
+chapter rewards, and settings/save persistence. OpenAI calls are mocked.
+
+Browser fixtures require an explicit demo build or VITE_ENABLE_MOCKS=true. Normal
+development and production use the real APIs. Demo settings and saves are
+purposefully temporary preview fixtures and do not represent real account state.
+See front-end/src/mocks/README.md for preview scenarios.

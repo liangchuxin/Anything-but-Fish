@@ -7,15 +7,16 @@ import objects from "../assets/plots/objects.png";
 import backIcon from "../assets/game/home-icon.png";
 import { useGameData } from "../hooks/useGameData";
 import { useAuth } from "../auth/AuthContext";
-import storyEntries, { chapterId } from "../content/story/ancient-gold-coin.js";
+import { storyChapters } from "../content/story/chapters.js";
+import { useGameSettings } from "../settings/GameSettingsContext";
+import { getStoryText } from "../content/story/text.js";
 import GameDataStatus from "./GameDataStatus";
 import "./Plots.css";
 
 export default function Plots() {
   const { user, loading, error, retry } = useAuth();
   const location = useLocation();
-  const preview = import.meta.env.MODE === "demo" && import.meta.env.VITE_ENABLE_MOCKS !== "false";
-  if (!preview && (loading || !user)) {
+  if (loading || !user) {
     return (
       <main className="plots" aria-label="Plots">
         <PlotsCanvas />
@@ -26,7 +27,7 @@ export default function Plots() {
       </main>
     );
   }
-  return <PlotsContents key={preview ? "demo" : user.id} />;
+  return <PlotsContents key={user.id} />;
 }
 
 function PlotsCanvas({ children }) {
@@ -46,6 +47,7 @@ function PlotsCanvas({ children }) {
 }
 
 function PlotsContents() {
+  const { language } = useGameSettings();
   const { category: categoryId, entryId } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -53,6 +55,7 @@ function PlotsContents() {
   const plotCategories = data?.categories ?? [];
   const category = plotCategories.find((item) => item.id === categoryId);
   const entry = category?.entries.find((item) => item.id === entryId);
+  const story = categoryId === "chapters" && storyChapters.find((chapter) => chapter.id === entryId);
   const dialogRef = useRef(null);
   const closeRef = useRef(null);
   const detailHeadingRef = useRef(null);
@@ -165,8 +168,10 @@ function PlotsContents() {
                   <div className="plots__detail-copy">
                     <p className="plots__detail-category">{category.title}</p>
                     <h1 id="plots-detail-title" ref={detailHeadingRef} tabIndex={-1}>{entry.title}</h1>
-                    {category.id === "chapters" && entry.id === chapterId
-                      ? storyEntries.filter((line) => line.dialogue.trim()).map((line) => <p key={line.id}>{line.dialogue}</p>)
+                    {story && <Link className="plots__replay" to={`${story.path}/1?replay=1`}>Read chapter again</Link>}
+                    {story
+                      ? story.entries.map((line) => ({ id: line.id, text: getStoryText(story.id, line, language) }))
+                        .filter((line) => line.text.trim()).map((line) => <p key={line.id}>{line.text}</p>)
                       : entry.description.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
                   </div>
                 </section>

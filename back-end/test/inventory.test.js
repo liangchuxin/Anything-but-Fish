@@ -1,4 +1,5 @@
 "use strict";
+const { openTestDatabase, clearTestDatabase, closeTestDatabase } = require("./database");
 
 const { randomBytes } = require("node:crypto");
 const assert = require("node:assert/strict");
@@ -73,31 +74,20 @@ describe("Inventory schema and response", () => {
 
 describe("MongoDB account inventory", function () {
   let database, models, config, app;
-  const dbName = `abf_inventory_test_${randomBytes(8).toString("hex")}`;
 
   before(async function () {
-    const mongodbUri = process.env.TEST_MONGODB_URI;
-    if (!mongodbUri) return this.skip();
-    config = readConfig({ MONGODB_URI: mongodbUri, MONGODB_DB_NAME: dbName, JWT_SECRET: "i".repeat(64) });
-    database = await connectDatabase(config);
+    database = await openTestDatabase("inventory", { JWT_SECRET: "i".repeat(64), COOKIE_SECRET: "s".repeat(64) });
+    if (!database) return this.skip();
+    config = database.config;
     models = database.models;
     app = createApp({ config, models });
   });
 
   afterEach(async () => {
-    if (models) await Promise.all(Object.values(models).map((model) => model.deleteMany({})));
+    await clearTestDatabase(database);
   });
 
-  after(async () => {
-    if (!database) return;
-    try {
-      expect(database.connection.name).to.equal(dbName);
-      expect(dbName).to.match(/^abf_inventory_test_[a-f0-9]{16}$/);
-      await database.connection.dropDatabase();
-    } finally {
-      await database.connection.close();
-    }
-  });
+  after(async () => { await closeTestDatabase(database); });
 
   async function player(email) {
     const user = await models.User.create({ email, passwordHash: dummyPasswordHash });
