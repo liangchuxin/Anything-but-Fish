@@ -22,6 +22,9 @@ test("guest guides remember each dismissal independently without touching settin
   assert.equal(readGuestGuide("storyGuideSeen", { storage, now: 20 }), true);
   assert.equal(readGuestGuide("mainMenuGuideSeen", { storage, now: 20 }), false);
   assert.equal(writeGuestGuide("mainMenuGuideSeen", { storage, now: 30 }), true);
+  assert.equal(readGuestGuide("collectionsGuideSeen", { storage, now: 30 }), false);
+  assert.equal(writeGuestGuide("collectionsGuideSeen", { storage, now: 40 }), true);
+  assert.equal(readGuestGuide("collectionsGuideSeen", { storage, now: 50 }), true);
   assert.deepEqual(JSON.parse(storage.getItem(storyKey)), { seen: true, expiresAt: week + 10 });
   assert.deepEqual(JSON.parse(storage.getItem(menuKey)), { seen: true, expiresAt: week + 30 });
   assert.equal(storage.getItem("abf_guest_settings"), "existing settings");

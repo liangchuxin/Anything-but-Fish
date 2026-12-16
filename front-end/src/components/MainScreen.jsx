@@ -1,4 +1,6 @@
+import { useSoundEffects } from "./SoundEffects";
 import { useRef, useState } from "react";
+import { useGameSession } from "../hooks/useGameSession";
 import { useAuth } from "../auth/AuthContext";
 import { useNavigate } from "react-router-dom";
 import { storyChapters } from "../content/story/chapters.js";
@@ -7,9 +9,12 @@ import MainMenuGuide from "./MainMenuGuide";
 
 export default function MainScreen() {
   const navigate = useNavigate();
+  const play = useSoundEffects();
+  const click = () => play("click");
   const { user, loading, logout } = useAuth();
+  const { playerId, loading: checkingProgress } = useGameSession();
   const menuItems = [
-    { label: "Start Game", path: user ? "/play" : `${storyChapters[0].path}/1`, guideTarget: "start", disabled: loading },
+    { label: "Start Game", path: playerId ? "/play" : `${storyChapters[0].path}/1`, guideTarget: "start", disabled: checkingProgress },
     { label: "Chat with NPCs", path: "/chat", guideTarget: "chat" },
     { label: "Collections", path: "/collections", guideTarget: "collections" },
     { label: "Plots", path: "/plots", guideTarget: "plots" },
@@ -25,18 +30,26 @@ export default function MainScreen() {
     finally { setBusy(false); }
   }
 
+  function selectAuth() {
+    click();
+    if (user) handleLogout();
+    else navigate("/login");
+  }
+
+  const authButton = !loading && (
+    <div className="main-screen__auth">
+      {error && <p role="alert">{error}</p>}
+      <button type="button" disabled={busy} onClick={selectAuth}>
+        {user ? (busy ? "Logging out…" : "Log Out") : "Log In"}
+      </button>
+    </div>
+  );
+
   return (
-    <MainMenuLayout menuItems={menuItems} canvasRef={canvasRef}
-      guide={<MainMenuGuide key={user?.id ?? "guest"} ready={!loading} canvasRef={canvasRef} />}>
-      {user && (
-        <div className="main-screen__account">
-          <p>Signed in as {user.email}</p>
-          <button type="button" disabled={busy} onClick={handleLogout}>
-            {busy ? "Logging out…" : "Log Out"}
-          </button>
-          {error && <p role="alert">{error}</p>}
-        </div>
-      )}
-    </MainMenuLayout>
+    <MainMenuLayout menuItems={menuItems} onSelect={click} canvasRef={canvasRef}
+      guide={<>
+        <MainMenuGuide onOpen={click} key={playerId ?? "guest"} ready={!checkingProgress} canvasRef={canvasRef} />
+        {authButton}
+      </>} />
   );
 }

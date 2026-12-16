@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { useAuth } from "../auth/AuthContext";
+import { useGameSession } from "../hooks/useGameSession";
 import { useGameData } from "../hooks/useGameData";
 import GamePopup from "./GamePopup";
 import GameDataStatus from "./GameDataStatus";
@@ -8,9 +8,9 @@ import ItemIcon from "./ItemIcon";
 import "./Inventory.css";
 
 export default function Inventory() {
-  const { user, loading, error, retry } = useAuth();
+  const { playerId, loading, error, retry } = useGameSession();
   const location = useLocation();
-  if (loading || !user) {
+  if (loading || !playerId) {
     return (
       <GamePopup title="Inventory" className="inventory-popup">
         <div className="inventory__workspace" aria-busy={loading}>
@@ -26,7 +26,7 @@ export default function Inventory() {
   }
 
   // A different account starts a fresh request and clears the selected item.
-  return <InventoryContents key={user.id} />;
+  return <InventoryContents key={playerId} />;
 }
 
 function InventoryContents() {

@@ -10,10 +10,12 @@ const settingsLabelKeys = ["title", "sound", "ambient", "language", "apply", "sa
 const positionValid = (value) => nonemptyText(value?.chapterTitle) && Number.isSafeInteger(value.page) && value.page > 0;
 const icons = new Set([
   "coin",
+  "butterfly-specimen",
   // "key", "notebook", "tape", "photograph",
 ]);
 const validators = {
-  onboarding: (data) => typeof data?.storyGuideSeen === "boolean" && typeof data.mainMenuGuideSeen === "boolean",
+  onboarding: (data) => typeof data?.storyGuideSeen === "boolean" && typeof data.mainMenuGuideSeen === "boolean"
+    && (data.collectionsGuideSeen === undefined || typeof data.collectionsGuideSeen === "boolean"),
   plots: (data) => list(data?.categories, (category) => id(category?.id) && text(category.title)
     && list(category.entries, (entry) => id(entry?.id) && text(entry.title)
       && Number.isSafeInteger(entry.total) && entry.total >= 0
@@ -101,7 +103,7 @@ export async function updateSettings(payload, { signal } = {}) {
 }
 
 export function completeGuide(seenKey, { signal } = {}) {
-  if (!["storyGuideSeen", "mainMenuGuideSeen"].includes(seenKey)) return Promise.reject(new Error("Unknown guide."));
+  if (!["storyGuideSeen", "mainMenuGuideSeen", "collectionsGuideSeen"].includes(seenKey)) return Promise.reject(new Error("Unknown guide."));
   return requestGame("onboarding", (data) => validators.onboarding(data) && data[seenKey] === true, {
     signal, method: "PATCH", body: { [seenKey]: true }, action: "save your guide preference",
   });
