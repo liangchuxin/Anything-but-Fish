@@ -1,6 +1,16 @@
 # Story content
 
-The current chapter is stored in [ancient-gold-coin.json](./ancient-gold-coin.json). This file is part of the frontend source and is committed with the code. [Game.jsx](../../components/Game.jsx) statically imports the whole chapter. Story text is not loaded from a database or saved in localStorage.
+## Illustrated reader
+
+[chapters.js](./chapters.js) registers [An Ancient Gold Coin](./ancient-gold-coin.js) and [The White Bench](./the-white-bench.js). Each entry has a stable ID, a background, a speaker and a dialogue string. For a speaking character, set `speaker` and include the name and colon in the dialogue. The reader shows the prefix immediately and types the remaining text. Narration uses `speaker: null`. Chinese text is keyed by entry ID in each chapter's `.zh.js` file.
+
+Tap the radio to advance or use its upper-left control to go back. URLs use one-based positions such as `/ancient-gold-coin/1` and `/the-white-bench/1`. Saves use stable IDs. Keep the entry order in sync with `back-end/src/data/chapters.js` and the preview fixtures. The second chapter includes inserted entries, so preserve the authored order.
+
+Music ranges in [chapters.js](./chapters.js) use inclusive page numbers. A track keeps playing across page changes within its range. Set `fadeOutMs` to begin fading on the last page. The `effect` helper registers a one-shot recording on a single page. Recheck cue positions when inserting or moving pages.
+
+## Legacy reader
+
+[ancient-gold-coin.json](./ancient-gold-coin.json) contains the original chapter data for [GameOld.jsx](../../components/GameOld.jsx). Its import and `/game-old` routes are commented out in App.jsx. Uncomment them to see all pages with their ID-based URLs, such as `/game-old/pond-b-nervous`.
 
 The file has four top-level fields:
 
@@ -9,9 +19,7 @@ The file has four top-level fields:
 - `characters`: a map of character keys to `{ "name": "B", "portrait": null }` objects.
 - `pages`: the ordered list of story pages.
 
-Each page has a unique, stable `id`. The current Game filters this list to pages with a `speaker` and non-empty `content`, then numbers those dialogues from 1: `/game/1`, `/game/2`, and so on. `/game` and invalid page numbers redirect to `/game/1`. Previous, Next, refresh, and browser history follow that number. Rearranging or inserting dialogues changes their numbered URLs; keep the underlying IDs stable. There is no `goto` field in this version.
-
-The original reader is retained in [GameOld.jsx](../../components/GameOld.jsx) and `GameOld.css`. Its import and `/game-old` routes are commented out in App.jsx. Uncomment them to see all pages, including archive pages, with the original ID-based URLs such as `/game-old/pond-b-nervous`.
+Each legacy page has a unique, stable `id`.
 
 ## Dialogue pages
 
@@ -34,7 +42,7 @@ This is a page object inside `pages`:
 }
 ```
 
-Omit `speaker` when using this layout for unnamed narration; the current Game skips those pages. It displays only the dialogue itself, without speaker names or scene descriptions. In the original reader, the character's `portrait` is the small image above the dialogue box. Set a character's name and portrait once in `characters`; [DialoguePage.jsx](../../components/story/DialoguePage.jsx) renders this legacy template.
+Omit `speaker` when using this layout for unnamed narration. The character's `portrait` is the small image above the dialogue box. Set a character's name and portrait once in `characters`. [DialoguePage.jsx](../../components/story/DialoguePage.jsx) renders this legacy template.
 
 ## Archive pages
 
@@ -63,16 +71,10 @@ An archive page uses `blocks` instead of `speaker` and `content`. Blocks render 
 }
 ```
 
-[ArchivePage.jsx](../../components/story/ArchivePage.jsx) renders these blocks in GameOld. The current Game skips archive pages. A page can contain only images, as `bridge-fall` currently does.
+[ArchivePage.jsx](../../components/story/ArchivePage.jsx) renders these blocks in GameOld. A page can contain only images, as `bridge-fall` currently does.
 
-## Artwork and current limits
-
-The current illustrated Game uses the local layers and four temporary random scene images in `src/assets/game`. The following JSON artwork paths are used by GameOld.
+## Legacy artwork
 
 Put artwork under `front-end/public`. For example, a file at `front-end/public/story/ancient-gold-coin/pond.png` uses `"src": "/story/ancient-gold-coin/pond.png"`. A portrait at `front-end/public/characters/b.png` uses `"portrait": "/characters/b.png"`.
 
 Keep `src` or `portrait` as `null` while artwork is missing. Background and archive image placeholders display `description`; when an image is available, that description becomes its alternative text. The current descriptions come from the script's visual directions and are separate from spoken dialogue and narration.
-
-The URL identifies the open page. The fishhook opens Save/Load, which can save the current chapter title and numbered page into a mock slot and return to that page on load. These demo saves last only for the current browser page lifecycle and reset on refresh; real account progress and database persistence are not implemented. Future persistent saves should use stable chapter/page IDs instead of numbered URLs.
-
-The backpack opens a browse-only Inventory overlay; collecting or submitting items and p5 interactions are not implemented. The gear opens Settings, whose language choice changes only its own labels, not this authored story. Adding another JSON file does not automatically register a chapter: update the chapter import or selection logic in Game and connect the chapter selection screen when adding more chapters.
