@@ -38,6 +38,21 @@ test("main menu completion sends only its own flag and requires its own confirma
   await assert.rejects(gameRequest("onboarding"), /invalid response/);
 });
 
+test("collections guide accepts older reads but requires confirmation when saving", async () => {
+  const old = { storyGuideSeen: true, mainMenuGuideSeen: false };
+  const fetch = mock.method(globalThis, "fetch", async () => Response.json(old));
+  assert.deepEqual(await gameRequest("onboarding"), old);
+  await assert.rejects(completeGuide("collectionsGuideSeen"), /invalid response/);
+  fetch.mock.mockImplementation(async (_url, options) => {
+    assert.equal(options.method, "PATCH");
+    assert.deepEqual(JSON.parse(options.body), { collectionsGuideSeen: true });
+    return Response.json({ ...old, collectionsGuideSeen: true });
+  });
+  assert.equal((await completeGuide("collectionsGuideSeen")).collectionsGuideSeen, true);
+  fetch.mock.mockImplementation(async () => Response.json({ ...old, collectionsGuideSeen: "true" }));
+  await assert.rejects(gameRequest("onboarding"), /invalid response/);
+});
+
 const settingsContent = {
   labels: {
     en: { title: "Settings", sound: "Sound effects", ambient: "Ambient sound", language: "Language", apply: "Apply settings", saving: "Applying…", saved: "Settings applied.", timeout: "Please try again." },

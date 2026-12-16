@@ -1,6 +1,9 @@
+import BackLink from "./BackLink";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { useAuth } from "../auth/AuthContext";
+import CollectionsGuide from "./CollectionsGuide";
+import { useSoundEffects } from "./SoundEffects";
+import { useGameSession } from "../hooks/useGameSession";
 import { useGameData } from "../hooks/useGameData";
 import GameDataStatus from "./GameDataStatus";
 import background from "../assets/collections/background.png";
@@ -18,9 +21,9 @@ const photoArtwork = {
 };
 
 export default function Collections() {
-  const { user, loading, error, retry } = useAuth();
+  const { playerId, loading, error, retry } = useGameSession();
   const location = useLocation();
-  if (loading || !user) {
+  if (loading || !playerId) {
     return (
       <main className="collections" aria-label="Collections">
         <CollectionsCanvas />
@@ -31,40 +34,50 @@ export default function Collections() {
       </main>
     );
   }
-  return <CollectionsContents key={user.id} />;
+  return <CollectionsContents key={playerId} />;
 }
 
-function CollectionsCanvas({ items = [], onSelect }) {
+function CollectionsCanvas({ items = [], onSelect, canvasRef, guideReady }) {
   return (
-    <div className="collections__canvas">
+    <div className="collections__canvas" ref={canvasRef}>
       <div className="collections__artwork" aria-hidden="true">
         {[background, ...items.map((item) => photoArtwork[item.id]), redThread].map((image) => (
           <img key={image} className="collections__layer" src={image} alt="" width="1500" height="3249" draggable={false} />
         ))}
       </div>
-      {items.map((item) => (
+      {items.map((item, index) => (
         <button key={item.id} className={`collections__photo collections__photo--${item.id}`} type="button"
+          data-guide={index === 0 ? "photo" : undefined}
           aria-label={`View ${item.title}`} aria-haspopup="dialog" onClick={() => onSelect(item.id)} />
       ))}
-      <Link className="collections__back" to="/starting" aria-label="Back to home">
+      <BackLink className="collections__back" to="/starting" aria-label="Back to home">
         <img src={backIcon} alt="" width="152" height="152" draggable={false} />
-      </Link>
+      </BackLink>
+      {canvasRef && <CollectionsGuide ready={guideReady} canvasRef={canvasRef} />}
     </div>
   );
 }
 
 function CollectionsContents() {
+  const play = useSoundEffects();
   const { data, loading, error, retry } = useGameData("collections");
   const collectionItems = loading || error ? [] : (data?.items ?? []).filter((item) => Object.hasOwn(photoArtwork, item.id));
   const [selectedId, setSelectedId] = useState(null);
   const selectedItem = collectionItems.find((item) => item.id === selectedId);
   const dialogRef = useRef(null);
+  const canvasRef = useRef(null);
+  const guideReady = !loading && !error && collectionItems.length > 0;
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (selectedItem && !dialog.open) dialog.showModal();
     else if (!selectedItem && dialog.open) dialog.close();
   }, [selectedItem]);
+
+  function openDetails(id) {
+    play("paper");
+    setSelectedId(id);
+  }
 
   function closeDetails() {
     dialogRef.current.close();
@@ -73,7 +86,7 @@ function CollectionsContents() {
 
   return (
     <main className="collections" aria-label="Collections">
-      <CollectionsCanvas items={collectionItems} onSelect={setSelectedId} />
+      <CollectionsCanvas items={collectionItems} onSelect={openDetails} canvasRef={canvasRef} guideReady={guideReady} />
 
       {(loading || error || collectionItems.length === 0) && (
         <div className="collections__status">

@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
-import { useAuth } from "../auth/AuthContext";
+import { Link, useNavigate } from "react-router-dom";
+import { useAuth, useLoginDestination } from "../auth/AuthContext";
+import { authRequest } from "../lib/auth-api";
 import AuthPage from "./AuthPage";
 
 const fields = [
@@ -27,7 +28,7 @@ const fields = [
 export default function Login() {
   const { login } = useAuth();
   const navigate = useNavigate();
-  const location = useLocation();
+  const destination = useLoginDestination();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function submit(event) {
@@ -37,8 +38,13 @@ export default function Login() {
     setBusy(true); setError("");
     try {
       await login({ email: form.get("email").trim(), password: form.get("password") });
-      const destination = location.state?.from;
-      navigate(typeof destination === "string" && destination.startsWith("/") && !destination.startsWith("//") ? destination : "/starting", { replace: true });
+      // Accounts made before security questions existed are asked to choose one first.
+      const { user } = await authRequest("/me").catch(() => ({}));
+      if (user?.securityQuestionsSet === false) {
+        navigate("/security-questions", { replace: true, state: { from: destination } });
+      } else {
+        navigate(destination, { replace: true });
+      }
     } catch (error) { setError(error.message); }
     finally { setBusy(false); }
   }

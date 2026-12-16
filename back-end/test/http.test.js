@@ -31,6 +31,7 @@ function fixture() {
   const profile = guestProfile();
   const models = {
     User: { db: { readyState: 1, transaction: async (fn) => fn({}) },
+      exists: async () => null,
       findOne: () => query(user), findById: () => query(user), create: async () => user, findByIdAndUpdate: async () => user },
     Session: { findOne: async () => ({}), create: async () => {}, deleteOne: async () => {}, deleteMany: () => query({}) },
     PasswordResetToken: { findOneAndDelete: () => query({ userId: user._id }) },

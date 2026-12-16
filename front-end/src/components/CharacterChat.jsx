@@ -3,6 +3,7 @@ import {
   Link,
   Outlet,
   useLocation,
+  useMatch,
   useNavigate,
   useParams,
 } from "react-router-dom";
@@ -11,6 +12,8 @@ import {
   sendChatMessage,
 } from "../lib/chat-api";
 import { useAuth } from "../auth/AuthContext";
+import useTypewriter from "../hooks/useTypewriter.js";
+import BackLink from "./BackLink";
 import environment from "../assets/chat/environment.png";
 import cislo from "../assets/chat/cislo.png";
 import ona from "../assets/chat/ona-portrait.png";
@@ -35,10 +38,40 @@ const CHARACTER_PORTRAITS = {
   ivan: { src: ivan, width: 1500, height: 2799 },
 };
 
+const ENTRY_GREETINGS = {
+  ona: {
+    first: "Hello, I'm Ona. It's nice to meet you. How are you doing?",
+    returning: "It's good to see you again. How have you been?",
+  },
+  ivan: {
+    first: "Hey, I'm Ivan. Nice to meet you! How's your day going?",
+    returning: "Hey, you're back! How have you been?",
+  },
+  cislo: {
+    first: "Hello. What brings you here?",
+    returning: "You're back. Have you found anything new?",
+  },
+};
+
 export default function CharacterChat() {
   const { user, loading } = useAuth();
   const { name } = useParams();
   return <CharacterConversation key={`${user?.id ?? "guest"}:${name}`} checkingSession={loading} />;
+}
+
+function NpcReply({ text, panelOpen, conversationRef }) {
+  const inChat = useMatch("/chat/:name");
+  const { visibleText, isTyping } = useTypewriter(text, panelOpen && !!inChat);
+
+  useEffect(() => {
+    const log = conversationRef.current;
+    // Follow new lines unless the reader scrolled up to an older message.
+    if (log && log.scrollHeight - log.clientHeight - log.scrollTop < 48) {
+      log.scrollTop = log.scrollHeight;
+    }
+  }, [visibleText, conversationRef]);
+
+  return <p aria-busy={isTyping}>{visibleText}</p>;
 }
 
 function CharacterConversation({ checkingSession }) {
@@ -47,6 +80,7 @@ function CharacterConversation({ checkingSession }) {
   const navigate = useNavigate();
 
   const [messages, setMessages] = useState([]);
+  const [firstMessageKey, setFirstMessageKey] = useState(0);
   const [cursor, setCursor] = useState(null);
   const [attempt, setAttempt] = useState(0);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -64,6 +98,8 @@ function CharacterConversation({ checkingSession }) {
   const displayName = CHARACTER_NAMES[name] || name || "Investigator";
   const portrait = Object.hasOwn(CHARACTER_PORTRAITS, name) ? CHARACTER_PORTRAITS[name] : null;
   const waiting = loading || checkingSession;
+  const content = draft.trim();
+  const visibleMessages = sending ? [...messages, { role: "user", content }] : messages;
   const accessDenied = [401, 403, 404].includes(errorStatus);
 
   useEffect(() => {
@@ -72,7 +108,8 @@ function CharacterConversation({ checkingSession }) {
     let active = true;
 
     setMessages([]);
-    setDraft("");
+    setFirstMessageKey(0);
+    setPanelOpen(true);
     setError("");
     setErrorStatus(null);
     setLoading(true);
@@ -81,7 +118,14 @@ function CharacterConversation({ checkingSession }) {
     setLoadingOlder(false);
     getChatPage(name, { signal: controller.signal })
       .then((history) => {
-        if (active) { setMessages(history.messages); setCursor(history.nextBefore ?? null); }
+        if (!active) return;
+        const greetings = ENTRY_GREETINGS[name] ?? {
+          first: "Hello. Nice to meet you.",
+          returning: "Welcome back.",
+        };
+        const greeting = history.messages.length ? greetings.returning : greetings.first;
+        setMessages([...history.messages, { role: "assistant", content: greeting }]);
+        setCursor(history.nextBefore ?? null);
       })
       .catch((requestError) => {
         if (active && requestError.name !== "AbortError") {
@@ -135,6 +179,8 @@ function CharacterConversation({ checkingSession }) {
       if (!controller.signal.aborted) {
         const conversation = conversationRef.current;
         if (conversation) olderScrollRef.current = { height: conversation.scrollHeight, top: conversation.scrollTop };
+        // Prepending history must not remount the current typewriter.
+        setFirstMessageKey((key) => key - page.messages.length);
         setMessages((current) => [...page.messages, ...current]);
         setCursor(page.nextBefore ?? null);
       }
@@ -153,7 +199,6 @@ function CharacterConversation({ checkingSession }) {
   async function handleSend(event) {
     event.preventDefault();
 
-    const content = draft.trim();
     if (!content || waiting || sending || loadingOlder || accessDenied) return;
 
     setPanelOpen(true);
@@ -281,34 +326,26 @@ function CharacterConversation({ checkingSession }) {
               </p>
             )}
 
-            {!waiting && messages.length === 0 && !error && (
-              <p className="character-chat__status">
-                No messages yet. Say hello.
-              </p>
-            )}
-
             {cursor !== null && (
               <button className="character-chat__history-button" type="button" disabled={loadingOlder || sending || accessDenied} onClick={loadOlder}>
                 {loadingOlder ? "Loading..." : "Load earlier messages"}
               </button>
             )}
-            {messages.map(({ role, content }, index) => (
+            {visibleMessages.map(({ role, content }, index) => (
               <div
                 className={`character-chat__message character-chat__message--${role}`}
-                key={index}
+                key={firstMessageKey + index}
               >
                 <span className="character-chat__speaker">
                   {role === "user" ? "You" : displayName}
                 </span>
-                <p>{content}</p>
+                {role === "assistant" && index === messages.length - 1 ? (
+                  <NpcReply text={content} panelOpen={panelOpen} conversationRef={conversationRef} />
+                ) : (
+                  <p>{content}</p>
+                )}
               </div>
             ))}
-
-            {sending && (
-              <p className="character-chat__status">
-                Waiting for a reply...
-              </p>
-            )}
           </div>
 
           {!waiting && error && (
@@ -335,7 +372,7 @@ function CharacterConversation({ checkingSession }) {
             className="character-chat__input"
             aria-label={`Message ${displayName}`}
             name="message"
-            value={draft}
+            value={sending ? "" : draft}
             maxLength={2000}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={handleMessageKeyDown}
@@ -345,7 +382,7 @@ function CharacterConversation({ checkingSession }) {
           <button
             className="character-chat__send"
             type="submit"
-            disabled={waiting || sending || loadingOlder || accessDenied || !draft.trim()}
+            disabled={waiting || sending || loadingOlder || accessDenied || !content}
           >
             Send
           </button>
@@ -374,7 +411,7 @@ function CharacterConversation({ checkingSession }) {
         </form>
 
         <nav className="character-chat__tools" aria-label="Chat options">
-          <Link
+          <BackLink
             className="character-chat__tool"
             to="/chat"
             aria-label="Back to characters"
@@ -386,7 +423,7 @@ function CharacterConversation({ checkingSession }) {
               height="152"
               draggable={false}
             />
-          </Link>
+          </BackLink>
           <Link
             className="character-chat__tool"
             to="inventory"

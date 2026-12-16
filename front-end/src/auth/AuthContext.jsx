@@ -53,6 +53,14 @@ export function AuthProvider({ children }) {
 
 export const useAuth = () => useContext(AuthContext);
 
+// An existing account may stop at the recovery question before returning to the game.
+export function useLoginDestination() {
+  const { pathname, state } = useLocation();
+  const from = state?.from;
+  if (typeof from !== "string" || !/^\/(?![/\\])/.test(from) || from.split(/[?#]/)[0] === pathname) return "/starting";
+  return from;
+}
+
 export function RequireAuth() {
   const { user, loading, error, retry } = useAuth();
   const location = useLocation();

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useAuth } from "../auth/AuthContext";
+import { useGameSession } from "../hooks/useGameSession";
 import { completeGuide, gameRequest } from "../lib/game-api";
 import { readGuestGuide, writeGuestGuide } from "../lib/guest-guides.js";
 import "./StoryGuide.css";
@@ -20,9 +20,9 @@ export default function StoryGuide(props) {
   return <OnboardingGuide {...props} steps={props.replay ? replaySteps : steps} />;
 }
 
-export function OnboardingGuide({ ready, replay = false, canvasRef, steps, seenKey = "storyGuideSeen", triggerClassName = "game__tool", label = "How to play" }) {
-  const { user } = useAuth();
-  const [seen, setSeen] = useState(() => user ? null : readGuestGuide(seenKey) || guestGuidesSeen.has(seenKey));
+export function OnboardingGuide({ ready, onOpen, replay = false, canvasRef, steps, seenKey = "storyGuideSeen", triggerClassName = "game__tool", label = "How to play" }) {
+  const { playerId } = useGameSession();
+  const [seen, setSeen] = useState(() => playerId ? null : readGuestGuide(seenKey) || guestGuidesSeen.has(seenKey));
   const [dismissed, setDismissed] = useState(false);
   const [requested, setRequested] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -33,7 +33,7 @@ export function OnboardingGuide({ ready, replay = false, canvasRef, steps, seenK
   const open = ready && (requested || (!replay && seen === false && !dismissed));
 
   useEffect(() => {
-    if (!user) return;
+    if (!playerId) return;
     const controller = new AbortController();
     statusRequest.current = controller;
     const timer = setTimeout(() => controller.abort(), 10000);
@@ -43,12 +43,12 @@ export function OnboardingGuide({ ready, replay = false, canvasRef, steps, seenK
       .catch(() => {})
       .finally(() => clearTimeout(timer));
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [user?.id, seenKey]);
+  }, [playerId, seenKey]);
 
   useEffect(() => () => { saveRequest.current?.abort(); saveRequest.current = null; }, []);
 
   function dismiss() {
-    if (!user && !replay) {
+    if (!playerId && !replay) {
       if (writeGuestGuide(seenKey)) guestGuidesSeen.delete(seenKey);
       else guestGuidesSeen.add(seenKey);
       setSeen(true);
@@ -60,7 +60,7 @@ export function OnboardingGuide({ ready, replay = false, canvasRef, steps, seenK
 
   async function finish() {
     if (saveRequest.current) return;
-    if (!user || replay || seen) { dismiss(); return; }
+    if (!playerId || replay || seen) { dismiss(); return; }
     statusRequest.current?.abort();
     const controller = new AbortController();
     saveRequest.current = controller;
@@ -81,7 +81,7 @@ export function OnboardingGuide({ ready, replay = false, canvasRef, steps, seenK
   return (
     <>
       <button ref={trigger} className={`${triggerClassName} story-guide__trigger`} type="button" disabled={!ready}
-        aria-label={label} aria-haspopup="dialog" title={label} onClick={() => setRequested(true)}>?</button>
+        aria-label={label} aria-haspopup="dialog" title={label} onClick={() => { onOpen?.(); setRequested(true); }}>?</button>
       {open && createPortal(
         <GuideDialog steps={steps} canvasRef={canvasRef} trigger={trigger}
           saving={saving} error={error} onClose={finish} onDismiss={dismiss} />,

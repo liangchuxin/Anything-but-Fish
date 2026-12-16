@@ -1,6 +1,7 @@
+import { useSoundEffects } from "./SoundEffects";
 import { useEffect, useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { useAuth } from "../auth/AuthContext";
+import { useGameSession } from "../hooks/useGameSession";
 import { storyChapters } from "../content/story/chapters.js";
 import { getChapterMenu, getEntryPage } from "../lib/chapter-api";
 import MainMenuLayout from "./MainMenuLayout";
@@ -10,13 +11,16 @@ const gameCamera = { scale: 1.22, x: 66, y: 44, duration: 1200 };
 const chapterCamera = { scale: 1.55, x: 90, y: 92, duration: 1200 };
 
 export default function GameMenu({ chapterSelect = false }) {
-  const { user, loading, error, retry } = useAuth();
+  const { playerId, loading, error, retry } = useGameSession();
   const location = useLocation();
+  const play = useSoundEffects();
   const heading = chapterSelect ? "Chapter Select" : "Start Game";
   const camera = chapterSelect ? chapterCamera : gameCamera;
-  const footer = <Link to={chapterSelect ? "/play" : "/starting"}>Back</Link>;
+  const footer = (
+    <Link to={chapterSelect ? "/play" : "/starting"} onClick={() => play("menuBack")}>Back</Link>
+  );
 
-  if (loading || !user) {
+  if (loading || !playerId) {
     return (
       <MainMenuLayout menuItems={[]} label={heading} heading={heading} footer={footer} camera={camera} className={chapterSelect ? "main-screen--chapters" : ""} status={(
         <>
@@ -27,11 +31,13 @@ export default function GameMenu({ chapterSelect = false }) {
     );
   }
 
-  return <GameMenuContents key={user.id} chapterSelect={chapterSelect} heading={heading} footer={footer} camera={camera} />;
+  return <GameMenuContents key={`${playerId}:${chapterSelect}`} chapterSelect={chapterSelect} heading={heading} footer={footer} camera={camera} />;
 }
 
 function GameMenuContents({ chapterSelect, heading, footer, camera }) {
   const navigate = useNavigate();
+  const play = useSoundEffects();
+  const click = () => play("click");
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -62,11 +68,11 @@ function GameMenuContents({ chapterSelect, heading, footer, camera }) {
   const menuItems = chapterSelect
     ? (data?.chapters ?? []).map((chapter) => {
       const story = storyChapters.find((item) => item.id === chapter.id);
-      return { label: chapter.title, path: story && `${story.path}/1?replay=1`, disabled: !story };
+      return { label: chapter.title, path: story && `${story.path}/1?from=chapters`, disabled: !story };
     })
     : [
-      { label: "Continue", path: resumePage ? `${resumeStory.path}/${resumePage}` : null, disabled: !resumePage },
-      { label: "Chapter Select", path: "/play/chapters" },
+      { label: "Continue", path: resumePage ? `${resumeStory.path}/${resumePage}` : null, disabled: !resumePage, onSelect: click },
+      { label: "Chapter Select", path: "/play/chapters", onSelect: click },
       { label: "Inventory", path: "/play/inventory" },
     ];
 

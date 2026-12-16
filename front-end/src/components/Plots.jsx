@@ -1,3 +1,4 @@
+import BackLink from "./BackLink";
 import { useEffect, useRef } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import background from "../assets/plots/background.png";
@@ -6,17 +7,18 @@ import chapters from "../assets/plots/chapters.png";
 import objects from "../assets/plots/objects.png";
 import backIcon from "../assets/game/home-icon.png";
 import { useGameData } from "../hooks/useGameData";
-import { useAuth } from "../auth/AuthContext";
+import { useGameSession } from "../hooks/useGameSession";
 import { storyChapters } from "../content/story/chapters.js";
 import { useGameSettings } from "../settings/GameSettingsContext";
 import { getStoryText } from "../content/story/text.js";
 import GameDataStatus from "./GameDataStatus";
+import { useSoundEffects } from "./SoundEffects";
 import "./Plots.css";
 
 export default function Plots() {
-  const { user, loading, error, retry } = useAuth();
+  const { playerId, loading, error, retry } = useGameSession();
   const location = useLocation();
-  if (loading || !user) {
+  if (loading || !playerId) {
     return (
       <main className="plots" aria-label="Plots">
         <PlotsCanvas />
@@ -27,7 +29,7 @@ export default function Plots() {
       </main>
     );
   }
-  return <PlotsContents key={user.id} />;
+  return <PlotsContents key={playerId} />;
 }
 
 function PlotsCanvas({ children }) {
@@ -39,14 +41,15 @@ function PlotsCanvas({ children }) {
         ))}
       </div>
       {children}
-      <Link className="plots__home" to="/starting" aria-label="Back to home">
+      <BackLink className="plots__home" to="/starting" aria-label="Back to home">
         <img src={backIcon} alt="" width="152" height="152" draggable={false} />
-      </Link>
+      </BackLink>
     </div>
   );
 }
 
 function PlotsContents() {
+  const play = useSoundEffects();
   const { language } = useGameSettings();
   const { category: categoryId, entryId } = useParams();
   const location = useLocation();
@@ -84,6 +87,18 @@ function PlotsContents() {
     previousView.current = { category: category?.id, entry: entry?.id };
   }, [category, entry, entryId]);
 
+  function openCategory(id) {
+    play("item");
+    navigate(`/plots/${id}`, { state: { fromPlots: true } });
+  }
+
+  function openEntry(id) {
+    play("paper");
+    navigate(`/plots/${category.id}/${id}`, {
+      state: { fromList: true, fromPlots: !!location.state?.fromPlots },
+    });
+  }
+
   function closeArchive() {
     // Unwind internal navigation; direct links do not have a board in their history.
     if (location.state?.fromPlots) navigate(entry ? -2 : -1);
@@ -111,7 +126,7 @@ function PlotsContents() {
             type="button"
             aria-label={item.title}
             aria-haspopup="dialog"
-            onClick={() => navigate(`/plots/${item.id}`, { state: { fromPlots: true } })}
+            onClick={() => openCategory(item.id)}
           />
         ))}
       </PlotsCanvas>
@@ -150,7 +165,7 @@ function PlotsContents() {
                           ref={(node) => { if (node) entryButtons.current.set(item.id, node); else entryButtons.current.delete(item.id); }}
                           className="plots__entry"
                           type="button"
-                          onClick={() => navigate(`/plots/${category.id}/${item.id}`, { state: { fromList: true, fromPlots: !!location.state?.fromPlots } })}
+                          onClick={() => openEntry(item.id)}
                         >
                           <span className="plots__entry-title">{item.title}</span>
                           <span className="plots__entry-meta">

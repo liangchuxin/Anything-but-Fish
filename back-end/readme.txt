@@ -31,17 +31,24 @@ Production requires NODE_ENV=production, HTTPS frontend origins, and Secure
 cookies. AUTH_COOKIE_SECURE defaults to true in production; AUTH_COOKIE_SAME_SITE
 is lax by default. Cross-site hosting requires none and Secure cookies. Set
 TRUST_PROXY to the actual count of trusted reverse proxies. Prefer /api routing
-on the frontend origin. Render currently hosts an explicit static demo; a real
-persistent deployment also needs the backend and its private environment values.
+on the frontend origin. The Render configuration builds the production frontend.
+Persistent gameplay also needs the backend and its private environment values.
 
 Authentication (/api/auth)
 
-POST /register { email, password } -> 201 { message }
+POST /register { email, password, questionId, answer } -> 201 { message }
 POST /login { email, password } -> { user: { id, email } }
-GET /me -> { user: { id, email } }
+GET /me -> { user: { id, email, securityQuestionsSet } }
 POST /logout {} -> 204
-POST /forgot-password { email } -> 503 { detail } (recovery unavailable)
+GET /security-questions -> { questions }
+PUT /security-questions { password, questionId, answer } -> { message }
+POST /recover-with-security-questions { email, questionId, answer } -> { resetToken, expiresAt }
+POST /forgot-password { email } -> 503 { detail } (email delivery unavailable)
 POST /reset-password { token, password } -> { message }
+
+Older clients may omit both questionId and answer during registration. An
+existing user can add a question with their current password after login.
+Answers are normalized and hashed. Recovery tokens expire after 15 minutes.
 
 Accounts, salted scrypt hashes, revocable sessions, and existing reset tokens are
 stored in MongoDB. Auth JWTs are HttpOnly cookies. Signature, issuer, audience,
@@ -56,6 +63,7 @@ GET /characters -> { characters, progress }
 GET /chat/:characterId?mode=daily|story -> { messages, hasMore, nextBefore }
 GET /chat/:characterId?mode=daily|story&before=<sequence> -> earlier history
 POST /chat/:characterId { mode, message } -> { reply }
+GET /chapters -> { chapters, continue }
 GET /chapters/:chapterId/progress -> { chapterId, entryId, furthestEntryId, completedAt }
 POST /chapters/:chapterId/progress { entryId } -> saved progress
 POST /chapters/:chapterId/complete {} -> { progress, alreadyCompleted, awardedItems }
@@ -64,6 +72,7 @@ GET /inventory -> { capacity, items }
 POST /inventory/claim { chapterId } -> inventory and awardedItems
 GET /collections -> unlocked collection items
 GET /plots -> unlocked archive categories
+GET or PATCH /onboarding -> { storyGuideSeen, mainMenuGuideSeen, collectionsGuideSeen }
 
 Chat retains daily/story prompt modes; both use one conversation per verified
 player and character. Omitted mode defaults to daily. All messages and replies
@@ -92,7 +101,9 @@ are never merged across identities.
 Existing account character grants, authored chapter checkpoints, timeline filters,
 and server-issued unlocks remain authoritative. Reading unlocks Ivan at entry
 1002, Ona at 1003, and authored story facts at later checkpoints. Completion and
-coin rewards retain revision checks and retry-safe reward claims. Client-supplied
+item rewards retain revision checks and retry-safe reward claims. The coin is
+awarded on first completion of An Ancient Gold Coin. Entry 2066 awards the
+butterfly specimen using the existing chapter reward claim. Client-supplied
 identities, histories, relationship tiers, and story facts are rejected by chat.
 Ona and Ivan remain in their first-assignment timeline. Static profiles, story
 text, scenes, and item catalogs remain version-controlled content.
@@ -135,7 +146,6 @@ fall back to MONGODB_URI. Without TEST_MONGODB_URI, Mocha reports these tests as
 pending, including authentication, chat restart/expiry/concurrency, inventory,
 chapter rewards, and settings/save persistence. OpenAI calls are mocked.
 
-Browser fixtures require an explicit demo build or VITE_ENABLE_MOCKS=true. Normal
-development and production use the real APIs. Demo settings and saves are
-purposefully temporary preview fixtures and do not represent real account state.
-See front-end/src/mocks/README.md for preview scenarios.
+Development with the example API configuration and production use the real APIs.
+See front-end/readme.txt for the standalone game preview. Authentication and NPC
+chat always require the backend.

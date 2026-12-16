@@ -1,5 +1,6 @@
+import BackLink from "./BackLink";
 import { Link, useNavigate } from "react-router-dom";
-import { useAuth } from "../auth/AuthContext";
+import { useGameSession } from "../hooks/useGameSession";
 import { useGameData } from "../hooks/useGameData";
 import GameDataStatus from "./GameDataStatus";
 import environment from "../assets/chat/environment.png";
@@ -8,11 +9,11 @@ import backIcon from "../assets/game/home-icon.png";
 import "./ChooseCharacter.css";
 
 export default function ChooseCharacter() {
-  const { user, loading } = useAuth();
-  return <CharacterSelection key={user?.id ?? "guest"} checkingSession={loading} user={user} />;
+  const { playerId, loading } = useGameSession();
+  return <CharacterSelection key={playerId ?? "guest"} checkingSession={loading} playerId={playerId} />;
 }
 
-function CharacterSelection({ checkingSession, user }) {
+function CharacterSelection({ checkingSession, playerId }) {
   const navigate = useNavigate();
   const { data, loading, error, retry } = useGameData("characters");
   const waiting = loading || checkingSession;
@@ -29,7 +30,7 @@ function CharacterSelection({ checkingSession, user }) {
           height="3249"
           draggable={false}
         />
-        <Link
+        <BackLink
           className="choose-character__back"
           to="/starting"
           aria-label="Back to home"
@@ -41,12 +42,12 @@ function CharacterSelection({ checkingSession, user }) {
             height="152"
             draggable={false}
           />
-        </Link>
+        </BackLink>
         <nav className="choose-character__list" aria-label="Characters">
           {(waiting || error || characters.length === 0) && (
             <div className="choose-character__status">
               <GameDataStatus loading={waiting} error={error} onRetry={retry} emptyMessage="No characters available yet." />
-              {!waiting && error && !user && (
+              {!waiting && error && !playerId && (
                 <Link to="/login" state={{ from: "/chat" }}>Log in</Link>
               )}
             </div>
