@@ -4,10 +4,11 @@ import Register from "./components/Register";
 import AccountCreated from "./components/AccountCreated";
 import Login from "./components/Login";
 import PasswordRecovery from "./components/PasswordRecovery";
-import { AuthProvider } from "./auth/AuthContext";
+import { AuthProvider, RequireAuth } from "./auth/AuthContext";
 import { GameSettingsProvider } from "./settings/GameSettingsContext";
 import ResetPassword from "./components/ResetPassword";
 import ResetConfirmation from "./components/ResetConfirmation";
+import SecurityQuestions from "./components/SecurityQuestions";
 import MainScreen from "./components/MainScreen";
 import { MainMenuScene } from "./components/MainMenuLayout";
 import GameMenu from "./components/GameMenu";
@@ -21,6 +22,8 @@ import CharacterChat from "./components/CharacterChat";
 import Inventory from "./components/Inventory";
 import Collections from "./components/Collections";
 import Plots from "./components/Plots";
+import { SoundEffectsProvider } from "./components/SoundEffects";
+import MainMenuMusic from "./components/MainMenuMusic";
 
 function LegacyGameRedirect() {
   const location = useLocation();
@@ -33,7 +36,8 @@ function LegacyGameRedirect() {
 function App() {
   return (
     <BrowserRouter>
-      <AuthProvider><GameSettingsProvider>
+      <AuthProvider><GameSettingsProvider><SoundEffectsProvider>
+        <MainMenuMusic />
         <Routes>
           <Route element={<MainMenuScene />}>
             <Route path="/" element={<Welcome />} />
@@ -49,6 +53,9 @@ function App() {
           <Route path="/password-recovery" element={<PasswordRecovery />} />
           <Route path="/reset-password" element={<ResetPassword />} />
           <Route path="/reset-confirmation" element={<ResetConfirmation />} />
+          <Route element={<RequireAuth />}>
+            <Route path="/security-questions" element={<SecurityQuestions />} />
+          </Route>
           {storyChapters.map((story, index) => (
             <Route key={story.id} path={`${story.path}/:page?`} element={<Game story={story} nextStory={storyChapters[index + 1]} />}>
               <Route path="inventory" element={<Inventory />} />
@@ -73,7 +80,7 @@ function App() {
           <Route path="/plots/:category?/:entryId?" element={<Plots />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
-      </GameSettingsProvider></AuthProvider>
+      </SoundEffectsProvider></GameSettingsProvider></AuthProvider>
     </BrowserRouter>
   );
 }
