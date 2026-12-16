@@ -103,7 +103,7 @@ describe("MongoDB authentication API", function () {
     return getCookie(await login().expect(200));
   }
 
-  // Seed an existing recovery token; production no longer issues or delivers links.
+  // Seed a reset token independently of the recovery question flow.
   async function seedResetToken() {
     const user = await models.User.findOne({ email });
     const token = randomBytes(32).toString("hex");
@@ -164,7 +164,7 @@ describe("MongoDB authentication API", function () {
     expect(session.tokenHash).to.equal(hashToken(claims.jti));
     expect(session.toObject()).not.to.have.any.keys("token", "password");
     const me = await request(app).get("/api/auth/me").set("Cookie", cookie).expect(200);
-    expect(me.body).to.deep.equal(response.body);
+    expect(me.body.user).to.deep.equal({ ...response.body.user, securityQuestionsSet: false });
     expect(me.headers["cache-control"]).to.equal("no-store");
     const resetIndexes = await models.PasswordResetToken.collection.indexes();
     expect(resetIndexes.find((index) => index.key.expiresAt).expireAfterSeconds).to.equal(0);
@@ -223,7 +223,24 @@ describe("MongoDB authentication API", function () {
     expect(response.headers["set-cookie"][0]).to.contain("Secure").and.contain("SameSite=None");
   });
 
-  it("reports recovery unavailable for every account without issuing tokens", async () => {
+  it("lets an existing account add a question and reset its password exactly once", async () => {
+    const cookie = await registerAndLogin();
+    const questionId = "first-pet";
+    await request(app).put("/api/auth/security-questions").set("Cookie", cookie)
+      .send({ password, questionId, answer: "  Biscuit " }).expect(200);
+    const me = await request(app).get("/api/auth/me").set("Cookie", cookie).expect(200);
+    expect(me.body.user.securityQuestionsSet).to.equal(true);
+    const recovery = await request(app).post("/api/auth/recover-with-security-questions")
+      .send({ email, questionId, answer: "biscuit" }).expect(200);
+    const reset = { token: recovery.body.resetToken, password: newPassword };
+    await request(app).post("/api/auth/reset-password").send(reset).expect(200);
+    await request(app).post("/api/auth/reset-password").send(reset).expect(400);
+    await request(app).get("/api/auth/me").set("Cookie", cookie).expect(401);
+    await login().expect(401);
+    await login({ email, password: newPassword }).expect(200);
+  });
+
+  it("keeps the legacy email recovery endpoint unavailable for every account", async () => {
     const missing = await request(app).post("/api/auth/forgot-password").send({ email }).expect(503);
     await register().expect(201);
     const existing = await request(app).post("/api/auth/forgot-password").send({ email }).expect(503);
