@@ -55,18 +55,18 @@ signed cookies, chat restart/expiry/concurrency, chapter access, inventory,
 settings, and saves. OpenAI calls are mocked.
 
 Run `npm run test:api` and `npm run build` in `front-end` for API tests and the
-production build. Normal development and production use real APIs. For an
-explicit static preview, use `npm run build:demo` or `VITE_ENABLE_MOCKS=true`;
-preview fixtures are temporary and independent of real accounts. See
-[mock configuration](front-end/src/mocks/README.md). The current Render service
-builds this explicit demo. A persistent deployment also needs the backend and
-API routing; the Vite development proxy is not a production server.
+production build. Development with the example API configuration and the
+production build use real APIs. Without API configuration, the development
+server starts the game preview. Run `npm run build:demo` for a static preview.
+Its game progress resets on reload. Authentication and live NPC conversations
+always require the backend. See [preview configuration](front-end/readme.txt).
+The Render configuration builds the production frontend and requires API routing.
 
 Authentication uses salted scrypt password hashes, HttpOnly JWT cookies, and
-revocable MongoDB sessions. Password recovery remains unavailable because no
-email delivery integration is configured. Static story text, profiles, and
-artwork remain version-controlled content. Audio playback, global translation,
-and item submission are still unfinished.
+revocable MongoDB sessions. Existing players can set a recovery question after
+login. A correct answer issues a single-use password reset token. Both chapters
+support English and Chinese text. Settings control background music and sound
+effects separately. Story content, audio and artwork live in the repository.
 
 
 ## Sprint 1 Plans

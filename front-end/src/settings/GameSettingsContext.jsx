@@ -1,13 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { useAuth } from "../auth/AuthContext";
+import { useGameSession } from "../hooks/useGameSession";
 import { gameRequest, updateSettings } from "../lib/game-api";
 import { readGuestSettings, writeGuestSettings } from "./guest-settings.js";
 
 const GameSettingsContext = createContext(null);
 
 export function GameSettingsProvider({ children }) {
-  const { user, loading: checkingSession } = useAuth();
-  const ownerId = user?.id ?? null;
+  const { playerId: ownerId, loading: checkingSession } = useGameSession();
   const [state, setState] = useState({ ownerId: null, data: null, loading: true, error: "" });
   const [attempt, setAttempt] = useState(0);
   const request = useRef(null);
